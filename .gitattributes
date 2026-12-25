@@ -1,0 +1,3 @@
+# Third-party code.
+libs/** linguist-vendored
+src/extensions_vk.* linguist-vendored
