@@ -11,6 +11,7 @@
 
 namespace rt {
 
+// A named viewpoint.
 struct CameraPreset {
     std::string name;
     glm::vec3 eye, dir;
@@ -63,6 +64,7 @@ struct SceneData {
     std::vector<std::string> notes; // what could not be read, in words for the user
 };
 
+// How to read a file, as chosen on the command line.
 struct ImportOptions {
     float scale = 1;     // on top of the unit of the file
     int up = 0;          // 0 by file type, 1 the file's Y axis points up, 2 its Z axis does
@@ -76,6 +78,7 @@ struct ImportOptions {
 SceneData readScene(const std::string& path, const ImportOptions& options = {});
 SceneData importScene(const std::string& path, const ImportOptions& options);
 
+// Octahedral encoding of unit vectors in 2 x 16 bits. The shaders use the same layout.
 inline uint32_t packNormal(glm::vec3 n) {
     n = glm::normalize(n);
     n /= std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
@@ -91,6 +94,7 @@ inline glm::vec3 unpackNormal(uint32_t v) {
     return glm::normalize(n);
 }
 
+// A scene on the graphics card.
 class Scene {
 public:
     void build(Gpu& gpu, const SceneData& data, const std::string& path);

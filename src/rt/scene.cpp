@@ -1,3 +1,5 @@
+// Moves scenes to the graphics card: geometry, light tables, sky and acceleration structures.
+
 #include "scene.h"
 #include "../extensions_vk.hpp"
 #include <glm/gtc/packing.hpp>
@@ -63,6 +65,7 @@ private:
 #endif
 };
 
+// Maps a packed scene (.rts) into memory. Nothing is copied until the upload.
 static SceneData loadPacked(const std::string& path) {
     auto file = std::make_shared<MappedFile>(path);
     const MappedFile& f = *file;
@@ -136,6 +139,7 @@ static SceneData loadPacked(const std::string& path) {
     return d;
 }
 
+// Opens any supported file and picks the reader by its type.
 SceneData readScene(const std::string& path, const ImportOptions& options) {
     namespace fs = std::filesystem;
     std::error_code e;
@@ -165,6 +169,8 @@ static std::string gigabytes(double bytes) {
     snprintf(b, sizeof b, "%.1f GB", bytes / 1073741824);
     return b;
 }
+
+// Estimates the memory a scene needs before anything is uploaded.
 std::string Scene::obstacle(const Gpu& gpu, const SceneData& d, VkDeviceSize used) {
     // 64 bytes per triangle for the finished acceleration structure
     double n = double(d.vertCount) * sizeof(Vertex) + double(d.triCount) * (12 + 2 + 64);
@@ -194,6 +200,7 @@ std::string Scene::obstacle(const Gpu& gpu, const SceneData& d, VkDeviceSize use
     return "";
 }
 
+// Uploads a scene and builds everything that is derived from it.
 void Scene::build(Gpu& gpu, const SceneData& d, const std::string& path) {
     auto t0 = std::chrono::steady_clock::now();
     const VkDeviceSize before = gpu.allocated;
@@ -284,6 +291,7 @@ void Scene::build(Gpu& gpu, const SceneData& d, const std::string& path) {
     for (const std::string& n : notes) fprintf(stderr, "  %s\n", n.c_str());
 }
 
+// Replaces the sky.
 void Scene::setDaylight(Gpu& gpu, const Daylight& s) {
     std::vector<uint16_t> map = drawDaylight(s);
     SceneData d;
@@ -324,6 +332,7 @@ std::vector<Alias> buildAlias(const std::vector<float>& w, double* total) {
     return a;
 }
 
+// Collects the glowing triangles and builds an alias table over their power.
 void Scene::buildLights(Gpu& gpu, const SceneData& d, std::vector<Inst>& inst) {
     std::vector<Light> l;
     std::vector<float> power;
@@ -369,6 +378,7 @@ void Scene::buildLights(Gpu& gpu, const SceneData& d, std::vector<Inst>& inst) {
     }
 }
 
+// Uploads the sky and builds an alias table over its cells.
 void Scene::buildSky(Gpu& gpu, const SceneData& d) {
     std::vector<uint16_t> black(4, 0);
     const uint16_t* px = d.sky ? d.sky : black.data();
@@ -417,6 +427,7 @@ void Scene::buildSky(Gpu& gpu, const SceneData& d) {
     gpu.upload(skyAlias, a.data(), a.size() * sizeof(Alias));
 }
 
+// Builds one bottom-level structure per mesh and a top-level structure over all instances.
 void Scene::buildAccelerationStructures(Gpu& gpu, const SceneData& d) {
     size_t n = d.meshes.size();
     std::vector<std::vector<VkAccelerationStructureGeometryKHR>> g(n);

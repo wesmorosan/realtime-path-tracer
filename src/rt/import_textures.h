@@ -13,6 +13,7 @@ struct PictureSource { // a file, or a picture stored inside the scene file
     uint32_t rawWidth = 0, rawHeight = 0;   // embedded as plain BGRA
 };
 
+// A decoded picture with 8-bit RGBA pixels.
 struct Picture {
     int w = 0, h = 0;
     std::vector<uint8_t> rgba;

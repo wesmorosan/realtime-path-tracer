@@ -1,3 +1,5 @@
+// Vulkan device setup, memory, uploads, the frame loop and GPU timers.
+
 #include "gpu.h"
 #define GLFW_INCLUDE_NONE
 #include "../extensions_vk.hpp"
@@ -16,6 +18,7 @@ extern "C" const char** glfwGetRequiredInstanceExtensions(uint32_t* count);
 
 namespace rt {
 
+// Error handling: every failure becomes an exception with a message for the user.
 void fail(const std::string& what) { throw std::runtime_error(what); }
 void check(VkResult r, const char* what) {
     if (r == VK_ERROR_DEVICE_LOST)
@@ -25,6 +28,7 @@ void check(VkResult r, const char* what) {
     if (r != VK_SUCCESS) fail(std::string(what) + " failed (VkResult " + std::to_string(int(r)) + ")");
 }
 
+// Prints validation messages, at most 40 of them.
 static VKAPI_ATTR VkBool32 VKAPI_CALL onMessage(VkDebugUtilsMessageSeverityFlagBitsEXT,
                                                 VkDebugUtilsMessageTypeFlagsEXT,
                                                 const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
@@ -33,6 +37,7 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL onMessage(VkDebugUtilsMessageSeverityFlagB
     return VK_FALSE;
 }
 
+// Creates the device and the objects that live as long as the program.
 void Gpu::init(GLFWwindow* w, bool validate) {
     window = w;
     createDevice(validate);
@@ -56,6 +61,7 @@ void Gpu::init(GLFWwindow* w, bool validate) {
     if (window) createSwapchain();
 }
 
+// Creates the instance and picks a graphics card with the features the renderer needs.
 void Gpu::createDevice(bool validate) {
     // ---- instance
     std::vector<const char*> layers, extensions{VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME};
@@ -157,12 +163,14 @@ void Gpu::createDevice(bool validate) {
     }
 }
 
+// Finds a memory type with the given properties.
 uint32_t Gpu::memoryType(uint32_t bits, VkMemoryPropertyFlags flags) const {
     for (uint32_t i = 0; i < memory_.memoryTypeCount; i++)
         if ((bits & (1u << i)) && (memory_.memoryTypes[i].propertyFlags & flags) == flags) return i;
     fail("No suitable memory type");
 }
 
+// Size of the largest heap on the graphics card.
 VkDeviceSize Gpu::memorySize() const {
     VkDeviceSize most = 0;
     for (uint32_t i = 0; i < memory_.memoryHeapCount; i++)
@@ -171,16 +179,21 @@ VkDeviceSize Gpu::memorySize() const {
     return most;
 }
 
+// Creates a buffer on the graphics card, or in host memory that stays mapped.
 Buffer Gpu::buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible) {
     return allocate(size, usage,
                     hostVisible ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
                                 : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 }
+
+// Creates a cached host buffer for reading results back.
 Buffer Gpu::readback(VkDeviceSize size) {
     return allocate(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
                         VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
 }
+
+// Shared by buffer() and readback(). Every buffer gets its own allocation and a device address.
 Buffer Gpu::allocate(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags memory) {
     const bool hostVisible = memory & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
     Buffer b;
@@ -210,6 +223,7 @@ Buffer Gpu::allocate(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryProper
     return b;
 }
 
+// Copies data of any size through the staging buffer, in several steps if necessary.
 void Gpu::upload(Buffer& dst, const void* data, VkDeviceSize size, VkDeviceSize offset) {
     for (VkDeviceSize done = 0; done < size;) {
         VkDeviceSize n = std::min(size - done, staging_.size);
@@ -222,6 +236,7 @@ void Gpu::upload(Buffer& dst, const void* data, VkDeviceSize size, VkDeviceSize 
     }
 }
 
+// Creates an image with its memory and a view of all mip levels.
 Image Gpu::image(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage, uint32_t mips) {
     Image i;
     i.format = format;
@@ -258,6 +273,7 @@ Image Gpu::image(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usag
     return i;
 }
 
+// Uploads all mip levels. "levels" holds the byte offset of each one.
 void Gpu::uploadImage(Image& img, const void* data, VkDeviceSize size,
                       const std::vector<VkDeviceSize>& levels) {
     if (size > staging_.size) fail("Image larger than the staging buffer");
@@ -280,6 +296,7 @@ void Gpu::uploadImage(Image& img, const void* data, VkDeviceSize size,
     });
 }
 
+// Frees the resource and resets the handle, so that destroying it twice is harmless.
 void Gpu::destroy(Buffer& b) {
     vkDestroyBuffer(device, b.handle, nullptr);
     vkFreeMemory(device, b.memory, nullptr);
@@ -294,6 +311,7 @@ void Gpu::destroy(Image& i) {
     i = {};
 }
 
+// Records commands, submits them and waits for the result. Meant for loading, not for the frame loop.
 void Gpu::immediate(const std::function<void(VkCommandBuffer)>& record) {
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool,
                                    VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
@@ -320,12 +338,15 @@ void Gpu::alive() {
     answered_ = glfwGetTime();
 }
 
+// Full memory barrier between two passes.
 void Gpu::barrier(VkCommandBuffer cmd) {
     VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT,
                       VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
                          &b, 0, nullptr, 0, nullptr);
 }
+
+// Moves an image from one layout to another.
 void Gpu::transition(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to,
                      uint32_t mips) {
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -342,6 +363,7 @@ void Gpu::transition(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkI
                          nullptr, 0, nullptr, 1, &b);
 }
 
+// Loads a compiled SPIR-V shader and builds its pipeline.
 VkPipeline Gpu::computePipeline(const std::string& path, VkPipelineLayout layout) {
     std::ifstream f(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
     if (!f) fail("Missing shader " + path);
@@ -425,6 +447,8 @@ void Gpu::createSwapchain() {
     }
     resized = true;
 }
+
+// Frees the swapchain and everything that depends on it.
 void Gpu::destroySwapchain() {
     for (auto v : swapViews) vkDestroyImageView(device, v, nullptr);
     for (auto s : rendered_) vkDestroySemaphore(device, s, nullptr);
@@ -434,6 +458,7 @@ void Gpu::destroySwapchain() {
     swapchain = VK_NULL_HANDLE;
 }
 
+// Waits for the frame in flight, acquires an image and starts recording.
 VkCommandBuffer Gpu::beginFrame() {
     check(vkWaitForFences(device, 1, &fence_[frame], VK_TRUE, UINT64_MAX), "vkWaitForFences");
     if (window) {
@@ -472,6 +497,7 @@ VkCommandBuffer Gpu::beginFrame() {
     return cmd;
 }
 
+// Copies the final image to the window, lets "overlay" draw on top, submits and presents.
 void Gpu::endFrame(VkImage finalImage, const std::function<void(VkCommandBuffer)>& overlay) {
     VkCommandBuffer cmd = cmd_[frame];
     if (window) {
@@ -529,6 +555,7 @@ void Gpu::endFrame(VkImage finalImage, const std::function<void(VkCommandBuffer)
     frame = (frame + 1) % FRAMES;
 }
 
+// Timers measure the time between two timestamps on the GPU. They cannot be nested.
 void Gpu::timerBegin(VkCommandBuffer cmd, const char* name) {
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries_[frame],
                         uint32_t(names_[frame].size() * 2));
@@ -539,6 +566,7 @@ void Gpu::timerEnd(VkCommandBuffer cmd) {
                         uint32_t(names_[frame].size() * 2 - 1));
 }
 
+// Destroys everything this class owns. Buffers and images made by others have to be gone by then.
 void Gpu::destroy() {
     waitIdle();
     destroy(staging_);

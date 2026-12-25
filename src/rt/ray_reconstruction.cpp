@@ -1,3 +1,5 @@
+// Loads the DLSS runtime of the installed driver and runs Ray Reconstruction with it.
+
 #include "ray_reconstruction.h"
 #include "ngx.h"
 #include <cstdio>
@@ -12,9 +14,12 @@ namespace fs = std::filesystem;
 namespace rt {
 
 #ifdef _WIN32
+// Messages of the runtime. Shown only when RTRT_NGX_LOG is set.
 static void onLog(const char* message, int, int) {
     if (getenv("RTRT_NGX_LOG")) fprintf(stderr, "[ngx] %s", message);
 }
+
+// Looks up a function of the runtime.
 template<class T> static T entry(void* library, const char* name) {
     return reinterpret_cast<T>(GetProcAddress(static_cast<HMODULE>(library), name));
 }
@@ -46,6 +51,7 @@ static fs::path newestModel() { // the network the driver downloaded for Ray Rec
 template<class T> static T entry(void*, const char*) { return nullptr; }
 #endif
 
+// Starts the runtime. Returns false, and remembers the reason, on computers without support.
 bool RayReconstruction::init(Gpu& gpu) {
     auto unavailable = [&](const std::string& why) {
         status_ = why;
@@ -104,6 +110,7 @@ bool RayReconstruction::init(Gpu& gpu) {
 #endif
 }
 
+// Creates the network for a new pair of input and output sizes.
 bool RayReconstruction::resize(Gpu& gpu, uint32_t w, uint32_t h, uint32_t outW, uint32_t outH, int preset) {
     if (!available_) return false;
     if (feature_) {
@@ -144,6 +151,7 @@ bool RayReconstruction::resize(Gpu& gpu, uint32_t w, uint32_t h, uint32_t outW, 
     return true;
 }
 
+// Records the denoising pass for one frame.
 bool RayReconstruction::evaluate(VkCommandBuffer cmd, const Inputs& in) {
     if (!feature_) return false;
     auto wrap = [](const Image& i, bool write = false) {
@@ -193,6 +201,7 @@ bool RayReconstruction::evaluate(VkCommandBuffer cmd, const Inputs& in) {
     return true;
 }
 
+// Shuts down the runtime.
 void RayReconstruction::destroy(Gpu& gpu) {
     if (feature_) entry<NgxResult (*)(NgxHandle*)>(library_, "NVSDK_NGX_VULKAN_ReleaseFeature")(feature_);
     if (params_) entry<NgxResult (*)(NgxParameter*)>(library_, "NVSDK_NGX_VULKAN_DestroyParameters")(params_);

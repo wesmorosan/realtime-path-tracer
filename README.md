@@ -1,5 +1,7 @@
 # Real-Time Path Tracer
 
+**Author:** [Wes Morosan](https://github.com/WesMorosan) · **Built with:** C++17, Vulkan 1.3 ray queries, GLSL, DLSS Ray Reconstruction
+
 A Vulkan 1.3 path tracer that renders complex scenes at one path per pixel. It combines ReSTIR PT, which lets pixels share the light paths they find, with DLSS Ray Reconstruction or its own history filter.
 
 ![A restaurant lobby with 44,925 glowing triangles, rendered in real time](docs/view-1.webp)
@@ -123,6 +125,8 @@ python tools\usd\pack_scene.py <work folder> <textures.zip or folder> "<folder i
 
 ## References
 
-- D. Lin, M. Kettunen, C. Wyman. ReSTIR PT Enhanced. I3D 2026
-- D. Lin et al. Generalized resampled importance sampling. SIGGRAPH 2022
-- B. Bitterli et al. Spatiotemporal reservoir resampling for real-time ray tracing with dynamic direct lighting. SIGGRAPH 2020
+1. D. Lin, M. Kettunen, C. Wyman. [*ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path Tracing*](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/). I3D 2026
+2. D. Lin et al. [*Generalized Resampled Importance Sampling: Foundations of ReSTIR*](https://research.nvidia.com/labs/rtr/publication/lin2022generalized/). SIGGRAPH 2022
+3. B. Bitterli et al. [*Spatiotemporal Reservoir Resampling for Real-Time Ray Tracing with Dynamic Direct Lighting*](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/). SIGGRAPH 2020
+4. H. Dammertz, D. Sewtz, J. Hanika, H. P. A. Lensch. *Edge-Avoiding À-Trous Wavelet Transform for Fast Global Illumination Filtering*. High Performance Graphics 2010
+5. A. J. Preetham, P. Shirley, B. Smits. *A Practical Analytic Model for Daylight*. SIGGRAPH 1999

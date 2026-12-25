@@ -9,6 +9,7 @@
 #define REJECT return // the self-test records which rule rejected a shift
 #endif
 
+// Path length, reconnection vertex, lobes and light type. Packed into 13 bits.
 struct PathInfo {
     uint d, k, lobeA, lobeB;
     bool nee, sky, valid;
@@ -23,6 +24,7 @@ PathInfo unpackInfo(uint i) {
                     (i & 4096u) != 0);
 }
 
+// A reservoir without a path.
 Reservoir emptyReservoir() {
     Reservoir r;
     r.seed = 0;
@@ -48,6 +50,7 @@ float footprintLimit(Surf s1, vec3 v, float dist) {
 bool wide(float p, float g, float limit) { return 1.0 >= limit * p * g; }
 float lightCount(uint vertex) { return vertex == 1u ? float(F.lightCandidates) : 1.0; }
 
+// A light sample after weighting against BSDF sampling.
 struct NeeEval {
     vec3 f;
     float pTotal;

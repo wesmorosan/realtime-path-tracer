@@ -1,3 +1,5 @@
+// Loading in the background, the file dialog, and program arguments in UTF-8.
+
 #include "scene_loader.h"
 #include <algorithm>
 #include <filesystem>
@@ -10,6 +12,7 @@
 
 namespace rt {
 
+// Starts reading a scene. A load that is still running is cancelled first.
 void SceneLoader::start(const std::string& path, const ImportOptions& options) {
     cancel();
     clean(false);
@@ -35,18 +38,21 @@ void SceneLoader::start(const std::string& path, const ImportOptions& options) {
     });
 }
 
+// Asks the current load to stop, without waiting for it.
 void SceneLoader::cancel() {
     if (!job_) return;
     job_->cancel = true;
     old_.push_back(std::move(job_)); // a library in the middle of a file cannot be interrupted, only ignored
 }
 
+// Current step, safe to call from the drawing thread.
 std::string SceneLoader::status() const {
     if (!job_) return "";
     std::lock_guard<std::mutex> hold(job_->lock);
     return job_->status;
 }
 
+// Hands over a finished scene or its error message.
 bool SceneLoader::take(Result& r) {
     clean(false);
     if (!job_ || !job_->done) return false;
@@ -61,6 +67,7 @@ bool SceneLoader::take(Result& r) {
     return true;
 }
 
+// Joins the threads of cancelled loads. With "wait" set, also those that still run.
 void SceneLoader::clean(bool wait) {
     for (auto& j : old_)
         if (wait || j->done) {

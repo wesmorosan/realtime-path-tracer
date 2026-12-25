@@ -1,3 +1,5 @@
+// Program entry point. The single-file image loader is compiled here as well.
+
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 

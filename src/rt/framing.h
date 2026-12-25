@@ -4,6 +4,7 @@
 
 namespace rt {
 
+// What was found out about the shape of a scene.
 struct Framing {
     std::vector<CameraPreset> cameras; // best first
     bool inside = false;               // a room or a hall that is meant to be seen from within

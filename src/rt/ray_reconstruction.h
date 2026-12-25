@@ -9,6 +9,7 @@ struct NgxHandle;
 
 namespace rt {
 
+// Wraps the network. Check available() before using it.
 class RayReconstruction {
 public:
     struct Inputs {

@@ -1,3 +1,5 @@
+// Chooses viewpoints for scenes without cameras, inside a room or around an object.
+
 #include "framing.h"
 #include <algorithm>
 #include <cmath>
@@ -40,6 +42,7 @@ struct Grid {
     }
 };
 
+// Applies a 3 x 4 instance matrix.
 glm::vec3 transform(const float* m, glm::vec3 p) {
     return {m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3], m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7],
             m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11]};
@@ -55,6 +58,7 @@ CameraPreset look(const char* name, glm::vec3 eye, glm::vec3 to) {
 
 } // namespace
 
+// Measures the scene, then collects and ranks the viewpoints.
 Framing frameScene(const SceneData& s) {
     Framing f;
     // ---- triangles in the world, thinned out when there are very many

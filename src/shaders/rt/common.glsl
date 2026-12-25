@@ -54,6 +54,7 @@ bool bad(vec3 v) { return any(isnan(v)) || any(isinf(v)); }
 uint pix(ivec2 p) { return uint(p.y) * F.size.x + uint(p.x); }
 bool inside(ivec2 p) { return all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(F.size))); }
 
+// Octahedral encoding of unit vectors in 2 x 16 bits.
 vec3 octDecode(uint e) {
     vec2 f = max(vec2(int(e << 16) >> 16, int(e) >> 16) / 32767.0, -1.0);
     vec3 n = vec3(f, 1.0 - abs(f.x) - abs(f.y));
@@ -83,6 +84,8 @@ uvec4 pcg4d(uvec4 v) {
     v.w += v.y * v.z;
     return v;
 }
+
+// Four random numbers that depend only on the arguments. Replaying a path needs nothing but its seed.
 vec4 rnd(uint seed, uint vertex, uint slot) {
     return vec4(pcg4d(uvec4(seed, vertex, slot, 0x5bd1e995u)) >> 8) * (1.0 / 16777216.0);
 }
@@ -107,6 +110,7 @@ struct Surf { // a point ready for shading
 };
 Material material(uint i) { return Mats(F.mats).m[i]; }
 
+// Vertex indices and material of a triangle.
 struct TriRef {
     uvec3 i;
     uint mat;
@@ -120,11 +124,14 @@ TriRef triRef(uint inst, uint geom, uint prim) {
     r.vert = g.vert;
     return r;
 }
+
+// Interpolated texture coordinates.
 vec2 uvAt(TriRef r, vec2 b) {
     return Verts(F.verts).v[r.i.x].uv * (1 - b.x - b.y) + Verts(F.verts).v[r.i.y].uv * b.x +
            Verts(F.verts).v[r.i.z].uv * b.y;
 }
 
+// World position of a hit.
 vec3 hitPosition(Hit h) {
     TriRef r = triRef(h.inst, h.geom, h.prim);
     Inst I = Insts(F.insts).i[h.inst];
@@ -135,6 +142,8 @@ vec3 hitPosition(Hit h) {
 // coneWidth: footprint of the ray at the hit in metres. A fixed width is used for secondary vertices,
 // so the same vertex always has the same material no matter which path reached it.
 const float SECONDARY_WIDTH = .012;
+
+// Reads geometry, textures and material at a hit. coneWidth selects the mip level.
 Surf fetchSurface(Hit h, vec3 viewDir, float coneWidth, out vec3 emission) {
     Surf s;
     TriRef r = triRef(h.inst, h.geom, h.prim);
@@ -214,6 +223,7 @@ Surf fetchSurface(Hit h, vec3 viewDir, float coneWidth, out vec3 emission) {
     return s;
 }
 
+// Compact form of a surface for storage between passes.
 Surface packSurface(Surf s, uint flags) {
     Surface o;
     o.pos = s.p;
@@ -245,6 +255,8 @@ vec3 offsetPoint(vec3 p, vec3 n, vec3 d) {
     return p + n * (dot(n, d) >= 0 ? e : -e);
 }
 float schlick1(float f0, float c) { return f0 + (1 - f0) * pow(clamp(1 - c, 0.0, 1.0), 5.0); }
+
+// Tint of a thin glass pane.
 vec3 glassTransmittance(Material m, float cosI) { return sqrt(m.trans) * (1 - schlick1(.04, abs(cosI))); }
 
 // Cutouts are resolved here; glass never stops a ray, it only tints it. Returns true when the candidate
@@ -269,6 +281,8 @@ bool candidate(rayQueryEXT q, vec3 dir, out vec3 tint) {
                       uvAt(r, rayQueryGetIntersectionBarycentricsEXT(q, false)), 1.0)
                .a >= m.cut;
 }
+
+// First glass pane along a ray.
 struct Glass {
     float t;
     vec3 n;
@@ -346,6 +360,8 @@ vec3 visibility(vec3 o, vec3 d, float dist) {
     }
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? T : vec3(0);
 }
+
+// Tint of the straight line between two points, zero when it is blocked.
 vec3 visibilityBetween(vec3 p, vec3 np, vec3 q, vec3 nq) {
     vec3 a = offsetPoint(p, np, q - p), b = offsetPoint(q, nq, p - q), d = b - a;
     float l = length(d);
@@ -355,11 +371,15 @@ vec3 visibilityBetween(vec3 p, vec3 np, vec3 q, vec3 nq) {
 // ----------------------------------------------------------------------------------------- BSDF
 // Two lobes: 0 = Lambert under a Fresnel layer, 1 = GGX with height-correlated masking.
 vec3 fresnel(vec3 f0, float c) { return f0 + (1 - f0) * pow(clamp(1 - c, 0.0, 1.0), 5.0); }
+
+// Probability of choosing the specular lobe.
 float specProb(Surf s, float nv) {
     float a = lum(fresnel(s.f0, nv)), b = lum(s.diff) * (1 - a);
     if (b < 1e-4) return 1.0;
     return clamp(a / (a + b), .1, .9);
 }
+
+// Diffuse lobe, reduced where the specular lobe reflects more.
 vec3 evalDiffuse(Surf s, float nl, float nv) {
     float f = lum(s.f0);
     return s.diff / PI * (1 - schlick1(f, nl)) * (1 - schlick1(f, nv)) * (1.05 / max(1 - f, .05)) * nl;
@@ -369,6 +389,8 @@ float ggxD(float nh2, vec3 hxn, float a2) {
     return a2 / (PI * d * d);
 } // cross product form keeps precision near the peak
 float lambda(float c, float a2) { return .5 * (sqrt(1 + a2 * max(1 - c * c, 0.0) / max(c * c, 1e-8)) - 1); }
+
+// GGX lobe and its sampling density.
 vec3 evalSpecular(Surf s, vec3 v, vec3 l, float nl, float nv, out float pdf) {
     vec3 h = normalize(v + l);
     float nh = dot(s.ns, h), vh = max(dot(v, h), 0.0), a2 = s.alpha * s.alpha;
@@ -385,6 +407,8 @@ struct Bsdf {
     vec3 f[2];
     float p[2];
 };
+
+// Evaluates both lobes separately, because a path remembers which one it used.
 Bsdf evalBsdf(Surf s, vec3 v, vec3 l) {
     Bsdf b;
     b.f[0] = b.f[1] = vec3(0);
@@ -400,6 +424,8 @@ Bsdf evalBsdf(Surf s, vec3 v, vec3 l) {
     b.p[1] *= ps;
     return b;
 }
+
+// Samples a direction and returns the lobe: 0 for diffuse, 1 for specular.
 uint sampleBsdf(Surf s, vec3 v, vec4 u, out vec3 l) {
     float nv = max(dot(s.ns, v), 1e-4);
     uint lobe = u.x < specProb(s, nv) ? 1u : 0u;

@@ -6,6 +6,8 @@ struct ID3D11Resource;
 struct ID3D12Resource;
 
 typedef unsigned int NgxResult;
+
+// The runtime marks errors in the upper bits of the result.
 inline bool ngxOk(NgxResult r) { return (r & 0xFFF00000u) != 0xBAD00000u; }
 
 struct NgxParameter { // key/value store owned by the runtime; the virtual order matters

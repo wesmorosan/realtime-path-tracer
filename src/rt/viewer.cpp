@@ -24,6 +24,7 @@
 namespace rt {
 namespace {
 
+// Settings from the command line.
 struct Options {
     std::string scene, camera = "0", path = "static", out, batch;
     int width = 1600, height = 900, capture = 0, warmup = 60, spp = 1, start = 0, rest = 0;
@@ -58,6 +59,7 @@ const char* const HELP =
     "  --check                   test the shift mapping: every path is shifted to a neighbor and back\n"
     "  --hdr --motion --noisy    also write linear output, motion vectors and the denoiser's input\n";
 
+// Reads and checks the command line.
 Options parse(const std::vector<std::string>& argv) {
     const int argc = int(argv.size());
     Options o;
@@ -179,6 +181,7 @@ Options parse(const std::vector<std::string>& argv) {
     return o;
 }
 
+// fopen() for file names in UTF-8.
 FILE* openFile(const std::string& name, const char* mode) {
 #ifdef _WIN32
     return _wfopen(std::filesystem::u8path(name).c_str(), std::filesystem::path(mode).c_str());
@@ -194,6 +197,7 @@ void startSettings(Renderer& r, const Scene& s, const Options& o) {
     if (!o.sky) r.settings.sky = s.skyStart;
 }
 
+// Accepts a number, part of a name, or a position and direction separated by commas.
 CameraPreset pickCamera(const Scene& s, const std::string& key) {
     CameraPreset p = {"", glm::vec3(0), glm::vec3(0), .42f};
     if (sscanf(key.c_str(), "%f,%f,%f,%f,%f,%f,%f", &p.eye.x, &p.eye.y, &p.eye.z, &p.dir.x, &p.dir.y, &p.dir.z,
@@ -208,6 +212,7 @@ CameraPreset pickCamera(const Scene& s, const std::string& key) {
     fail("No camera called " + key);
 }
 
+// Axes of the camera in the world.
 glm::vec3 forward(const View& v) {
     float s = glm::radians(v.spin), t = glm::radians(v.tilt);
     return {std::sin(s) * std::cos(t), -std::sin(t), -std::cos(s) * std::cos(t)};
@@ -288,6 +293,7 @@ struct Dump {
     }
 };
 
+// Renders a scripted sequence and saves it. All measurements in the README were made this way.
 void capture(Gpu& gpu, Scene& scene, Renderer& r, const Options& o) {
     View base = View::look(pickCamera(scene, o.camera));
     Dump color, hdr, motion, noisy;
@@ -442,6 +448,7 @@ private:
     bool dragging_ = false;
 };
 
+// The control panel.
 struct Gui {
     VkDescriptorPool pool = VK_NULL_HANDLE;
     bool visible = true;
@@ -623,6 +630,7 @@ struct Gui {
     }
 };
 
+// Input that arrives through window callbacks between two frames.
 struct Keys {
     bool pressed[512]{};
     std::string dropped;
@@ -666,6 +674,7 @@ SceneData readFirst(Gpu& gpu, const std::string& path, const ImportOptions& with
     return done.get();
 }
 
+// The interactive loop: input, loading, drawing and the control panel.
 void interact(Gpu& gpu, Scene& scene, Renderer& r, const Options& o, Keys& keys, const std::string& trouble) {
     Gui gui;
     gui.init(gpu);
@@ -818,6 +827,7 @@ void interact(Gpu& gpu, Scene& scene, Renderer& r, const Options& o, Keys& keys,
     gui.destroy(gpu);
 }
 
+// Runs several captures from a text file, without restarting the program in between.
 void runBatch(Gpu& gpu, Scene& scene, Renderer& r, const Options& base) {
     std::ifstream f(std::filesystem::u8path(base.batch));
     if (!f) fail("Cannot read " + base.batch);
@@ -853,6 +863,7 @@ void runBatch(Gpu& gpu, Scene& scene, Renderer& r, const Options& base) {
 
 } // namespace
 
+// Opens the scene and starts either the window or a capture.
 int runViewer(int argc, char** argv) {
     try {
         Options o = parse(arguments(argc, argv));

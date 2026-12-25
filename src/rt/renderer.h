@@ -6,6 +6,7 @@
 
 namespace rt {
 
+// Camera position and angles in degrees. ry is the tangent of half the vertical field of view.
 struct View {
     glm::vec3 eye{0};
     float spin = 0, tilt = 0, ry = .5f;
@@ -15,6 +16,7 @@ struct View {
 
 enum class Denoiser { Off, Classic, RayReconstruction };
 
+// Everything the user can change while the program runs.
 struct Settings {
     Denoiser denoiser = Denoiser::RayReconstruction;
     int temporal =
@@ -33,6 +35,7 @@ struct Settings {
     int classicHistory = 32, classicPasses = 5;
 };
 
+// The path tracer. render() records one frame into a command buffer.
 class Renderer {
 public:
     void init(Gpu& gpu, Scene& scene, const std::string& shaderFolder, uint32_t width, uint32_t height);

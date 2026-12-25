@@ -1,3 +1,5 @@
+// Finds an installed Blender and runs it in the background to convert scenes.
+
 #include "blender.h"
 #include "import_textures.h"
 #include <algorithm>
@@ -18,6 +20,7 @@
 namespace rt {
 namespace fs = std::filesystem;
 
+// Looks in the usual folders around the working directory and the program.
 std::string findFile(const std::string& name) {
     std::error_code e;
     std::vector<fs::path> roots;
@@ -33,6 +36,7 @@ std::string findFile(const std::string& name) {
     return "";
 }
 
+// Uses the given path first, then the BLENDER variable, then the usual install locations.
 std::string findBlender(const std::string& wanted) {
     std::error_code e;
     if (wanted == "none") return "";
@@ -156,6 +160,7 @@ static void tidy(const fs::path& folder) {
     for (const fs::path& p : gone) fs::remove(p, e);
 }
 
+// Converts the scene, or returns an earlier result that is still current.
 std::string convertWithBlender(const std::string& path, const ImportOptions& o) {
     std::string blender = findBlender(o.blender);
     if (blender.empty())

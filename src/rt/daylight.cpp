@@ -1,3 +1,5 @@
+// The sky model behind scenes that bring no light of their own.
+
 #include "daylight.h"
 #include <glm/gtc/packing.hpp>
 #include <algorithm>
@@ -5,10 +7,13 @@
 
 namespace rt {
 
+// Unit vector towards the sun.
 glm::vec3 Daylight::toSun() const {
     float h = glm::radians(height), t = glm::radians(turn);
     return {std::cos(h) * std::sin(t), std::sin(h), std::cos(h) * std::cos(t)};
 }
+
+// The reverse of toSun(), with the sun kept at least three degrees above the horizon.
 Daylight Daylight::from(glm::vec3 d) {
     d = glm::normalize(d);
     Daylight r;

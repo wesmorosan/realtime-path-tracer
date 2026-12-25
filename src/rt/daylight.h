@@ -6,6 +6,7 @@
 
 namespace rt {
 
+// Position of the sun.
 struct Daylight {
     float height = 42; // of the sun above the horizon, degrees
     float turn = 35;   // around the vertical axis, degrees; 0 is +Z

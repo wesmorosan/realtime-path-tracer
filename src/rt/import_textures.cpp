@@ -1,3 +1,5 @@
+// Reads, combines and compresses the textures of imported scenes on several threads.
+
 #include "import_textures.h"
 #include "stb_image.h"
 #include <algorithm>
@@ -9,6 +11,7 @@
 
 namespace rt {
 
+// Reads up to "most" bytes. Missing files give an empty result.
 std::vector<uint8_t> readFile(const std::string& utf8, size_t most) {
     std::error_code e;
     std::filesystem::path p = std::filesystem::u8path(utf8);
@@ -23,9 +26,12 @@ std::vector<uint8_t> readFile(const std::string& utf8, size_t most) {
 
 // ------------------------------------------------------------------------------------------ DDS
 namespace {
+
+// Little-endian integers.
 uint32_t u32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24; }
 uint32_t u16(const uint8_t* p) { return p[0] | p[1] << 8; }
 
+// Decoders for the block formats found in DDS files. Each one handles a block of 4 x 4 pixels.
 void decodeBc1(const uint8_t* p, uint8_t out[16][4], bool opaque) {
     uint32_t a = u16(p), b = u16(p + 2), bits = u32(p + 4);
     int c[4][4];
@@ -61,6 +67,7 @@ void decodeBc4(const uint8_t* p, uint8_t out[16][4], int channel) {
     for (int i = 0; i < 16; i++, bits >>= 3) out[i][channel] = uint8_t(v[bits & 7]);
 }
 
+// What the header of a DDS file says about its content.
 struct Dds {
     int w = 0, h = 0, bits = 0;
     uint32_t mips = 1;
@@ -68,6 +75,8 @@ struct Dds {
     uint32_t mask[4]{};
     size_t start = 0;
 };
+
+// Parses the header. The type stays None when the file is not supported.
 Dds readDds(const uint8_t* d, size_t n) {
     Dds r;
     if (n < 128 || memcmp(d, "DDS ", 4)) return r;
@@ -124,6 +133,7 @@ Dds readDds(const uint8_t* d, size_t n) {
 }
 } // namespace
 
+// Unpacks the largest mip level to 8-bit RGBA.
 bool decodeDds(const uint8_t* d, size_t n, Picture& o) {
     Dds t = readDds(d, n);
     if (t.type == Dds::None || t.type == Dds::Bc7) return false;
@@ -201,6 +211,8 @@ static bool decode(const uint8_t* d, size_t n, Picture& o) {
     stbi_image_free(p);
     return true;
 }
+
+// Reads a picture from memory or from a file, in any supported format.
 bool readPicture(const PictureSource& s, Picture& o) {
     if (s.rawWidth) {
         o.w = int(s.rawWidth);
@@ -219,6 +231,8 @@ bool readPicture(const PictureSource& s, Picture& o) {
     std::vector<uint8_t> f = readFile(s.file);
     return !f.empty() && decode(f.data(), f.size(), o);
 }
+
+// Finds out the size of a picture without decoding it.
 static bool pictureSize(const PictureSource& s, int& w, int& h) {
     if (s.rawWidth) {
         w = int(s.rawWidth);
@@ -245,6 +259,8 @@ static bool pictureSize(const PictureSource& s, int& w, int& h) {
 
 // ----------------------------------------------------------------------------------- filtering
 namespace {
+
+// Lookup tables between sRGB and linear values.
 struct Tables {
     float linear[256];
     uint8_t srgb[4097];
@@ -294,6 +310,8 @@ Picture half(const Picture& p, TextureJob::Kind kind) {
         }
     return o;
 }
+
+// Samples one channel with bilinear filtering.
 uint8_t bilinear(const Picture& p, float u, float v, int channel) {
     float x = std::clamp(u * p.w - .5f, 0.f, float(p.w - 1)), y = std::clamp(v * p.h - .5f, 0.f, float(p.h - 1));
     int x0 = int(x), y0 = int(y), x1 = std::min(x0 + 1, p.w - 1), y1 = std::min(y0 + 1, p.h - 1);
@@ -301,6 +319,8 @@ uint8_t bilinear(const Picture& p, float u, float v, int channel) {
     return uint8_t((p.at(x0, y0)[channel] * (1 - fx) + p.at(x1, y0)[channel] * fx) * (1 - fy) +
                    (p.at(x0, y1)[channel] * (1 - fx) + p.at(x1, y1)[channel] * fx) * fy + .5f);
 }
+
+// Tells height maps from normal maps by looking at a few thousand pixels.
 bool isGray(const Picture& p) {
     size_t n = size_t(p.w) * p.h, step = std::max<size_t>(1, n / 4096), odd = 0, all = 0;
     for (size_t i = 0; i < n; i += step, all++) {
@@ -445,6 +465,8 @@ void encodeBc7(const uint8_t* px, uint8_t* out) {
     memcpy(out, &l, 8);
     memcpy(out + 8, &h, 8);
 }
+
+// Compresses 16 values into one BC4 block.
 void encodeBc4(const uint8_t* v, uint8_t* out) {
     int hi = *std::max_element(v, v + 16), lo = *std::min_element(v, v + 16);
     uint64_t b = uint64_t(hi) | uint64_t(lo) << 8;
@@ -455,6 +477,8 @@ void encodeBc4(const uint8_t* v, uint8_t* out) {
         }
     memcpy(out, &b, 8);
 }
+
+// Compresses a whole picture: BC7 for color, BC5 for two channels.
 static void compress(const Picture& p, bool color, std::vector<uint8_t>& out) {
     size_t at = out.size(), bw = size_t(p.w + 3) / 4, bh = size_t(p.h + 3) / 4;
     out.resize(at + bw * bh * 16);
@@ -508,6 +532,7 @@ static bool passThrough(const PictureSource& s, TextureJob& j, int limit) { // B
     return j.ok = j.mips > 0;
 }
 
+// Processes one texture from its sources to the compressed mip levels.
 static void run(const std::vector<PictureSource>& src, TextureJob& j, int limit) {
     Picture a, b;
     auto read = [&](int i, Picture& p) {
@@ -586,6 +611,7 @@ static void run(const std::vector<PictureSource>& src, TextureJob& j, int limit)
     j.ok = true;
 }
 
+// Runs all jobs. Textures are reduced until everything fits into the budget.
 int runTextureJobs(const std::vector<PictureSource>& src, std::vector<TextureJob>& jobs, size_t budget, int maxSide,
                    const std::atomic<bool>* cancel) {
     tables();

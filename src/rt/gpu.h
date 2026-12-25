@@ -13,6 +13,7 @@ struct GLFWwindow;
 
 namespace rt {
 
+// A buffer with its memory. "map" is null when the processor cannot see it.
 struct Buffer {
     VkBuffer handle = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -21,6 +22,7 @@ struct Buffer {
     void* map = nullptr;
 };
 
+// An image with its memory and view.
 struct Image {
     VkImage handle = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -33,6 +35,7 @@ struct Image {
 [[noreturn]] void fail(const std::string& what);
 void check(VkResult r, const char* what);
 
+// Owns the Vulkan device and hands out resources.
 class Gpu {
 public:
     static const uint32_t FRAMES = 2; // frames in flight

@@ -1,3 +1,5 @@
+// Records the passes of a frame and owns every image and buffer they share.
+
 #include "renderer.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/packing.hpp>
@@ -8,11 +10,14 @@
 
 namespace rt {
 
+// World-to-camera matrix.
 glm::mat4 View::matrix() const {
     glm::mat4 s = glm::rotate(glm::mat4(1), glm::radians(spin), glm::vec3(0, 1, 0)),
               t = glm::rotate(glm::mat4(1), glm::radians(tilt), glm::vec3(1, 0, 0));
     return t * s * glm::translate(glm::mat4(1), -eye);
 }
+
+// Turns a camera of the scene into angles that the controls can change.
 View View::look(const CameraPreset& c) {
     glm::vec3 d = glm::normalize(c.dir);
     View v;
@@ -29,6 +34,7 @@ static const char* const PASSES[] = {
     "gbuffer", "reflect",          "initial",        "check",    "temporal", "shift",  "resolve",
     "dupmap",  "classic_temporal", "classic_atrous", "taa",      "upsample", "bloom",  "tonemap"};
 
+// Creates pipelines, descriptors and buffers.
 void Renderer::init(Gpu& gpu, Scene& scene, const std::string& folder, uint32_t w, uint32_t h) {
     gpu_ = &gpu;
     scene_ = &scene;
@@ -94,12 +100,15 @@ void Renderer::init(Gpu& gpu, Scene& scene, const std::string& folder, uint32_t 
     resize(w, h);
 }
 
+// Resolution at which rays are traced. Reference renders always use the full size.
 glm::uvec2 Renderer::internalSize() const {
     if (settings.reference || settings.accumulate) return out_;
     const float scale[] = {1, 1.5f, 2, 3};
     float s = scale[std::clamp(settings.quality, 0, 3)];
     return {uint32_t(std::ceil(out_.x / s)), uint32_t(std::ceil(out_.y / s))};
 }
+
+// Recreates everything that depends on the size of the picture.
 void Renderer::resize(uint32_t w, uint32_t h) {
     gpu_->waitIdle();
     shown_ = {w, h};
@@ -107,6 +116,7 @@ void Renderer::resize(uint32_t w, uint32_t h) {
     createImages();
 }
 
+// Points the shaders to the new scene and forgets the old frames.
 void Renderer::sceneChanged() {
     gpu_->waitIdle();
     writeDescriptors();
@@ -202,6 +212,8 @@ void Renderer::createImages() {
     writeDescriptors();
     resetHistory();
 }
+
+// Frees what createImages() made.
 void Renderer::destroyImages() {
     for (Image* i : {&color_, &depth_, &motion_, &normal_, &diffuse_, &specular_, &hitDistance_, &extra_,
                      &tint_, &output_, &accum_, &final_})
@@ -256,6 +268,7 @@ void Renderer::createPairs() {
     gpu_->upload(pairs_, out.data(), out.size() * 2);
 }
 
+// Binds images, textures and the scene for every frame in flight.
 void Renderer::writeDescriptors() {
     for (uint32_t f = 0; f < Gpu::FRAMES; f++) {
         std::vector<VkWriteDescriptorSet> w;
@@ -317,6 +330,7 @@ void Renderer::writeDescriptors() {
     }
 }
 
+// Runs one compute pass over w x h pixels, with an optional GPU timer.
 void Renderer::dispatch(VkCommandBuffer cmd, const char* pass, uint32_t w, uint32_t h, const Push* push,
                         const char* timer) {
     VkPipeline p = VK_NULL_HANDLE;
@@ -332,6 +346,7 @@ void Renderer::dispatch(VkCommandBuffer cmd, const char* pass, uint32_t w, uint3
     if (timer) gpu_->timerEnd(cmd);
 }
 
+// Halton sequence, used to jitter the camera.
 static float halton(uint32_t i, uint32_t b) {
     float f = 1, r = 0;
     while (i) {
@@ -342,6 +357,7 @@ static float halton(uint32_t i, uint32_t b) {
     return r;
 }
 
+// Records one complete frame, from primary visibility to the final image.
 void Renderer::render(VkCommandBuffer cmd, const View& view, float dt) {
     if (adjusting_) { // the meter shows what was drawn two frames ago
         const uint32_t n = adjusting_++;
