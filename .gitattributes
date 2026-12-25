@@ -1,3 +1,4 @@
-# Third-party code.
-libs/** linguist-vendored
-src/extensions_vk.* linguist-vendored
+# Languages shown on GitHub: leave out third-party code, and count headers as C++.
+libs/** linguist-vendored linguist-detectable=false
+src/extensions_vk.* linguist-vendored linguist-detectable=false
+src/**/*.h linguist-language=C++
