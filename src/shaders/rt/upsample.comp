@@ -1,0 +1,9 @@
+#version 460
+// Bring the chosen image to output resolution when the network is not doing it. P.a = source view.
+#include "post.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, P.size))) return;
+    imageStore(imgOutput, p, vec4(textureLod(views[P.a], (vec2(p) + .5) / vec2(P.size), 0.0).rgb, 1));
+}

@@ -1,0 +1,69 @@
+#version 460
+// Primary visibility: one jittered ray per pixel. Writes the surface used for reuse and every guide the
+// denoiser reads.
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+vec3 envBrdf(vec3 f0, float rough, float nv) { // pre-integrated specular (Karis 2014 fit)
+    vec4 r = rough * vec4(-1, -.0275, -.572, .022) + vec4(1, .0425, 1.04, -.04);
+    float a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    vec2 k = vec2(-1.04, 1.04) * a + r.zw;
+    return f0 * k.x + k.y * clamp(50 * lum(f0), 0.0, 1.0);
+}
+vec2 project(mat4 m, vec4 p) {
+    vec4 c = m * p;
+    return (c.xy / c.w * .5 + .5) * vec2(F.size);
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!inside(p)) return;
+    uint i = pix(p);
+    vec2 n = (vec2(p) + .5 + F.jitter) / vec2(F.size) * 2 - 1;
+    vec3 d = normalize(F.cam.f + F.cam.r * n.x - F.cam.u * n.y);
+    Hit h;
+    vec3 tint;
+    Glass g;
+    bool hit = trace(F.cam.pos, d, INF, h, tint, g);
+    vec3 extra = vec3(0), diff = vec3(0), spec = vec3(0), ns = -d;
+    float rough = 1, depth = 5e3;
+    vec2 mv;
+    Surface o;
+    o.pos = vec3(0);
+    o.ng = o.ns = o.base = o.rms = o.flags = 0;
+    if (!hit) {
+        extra = skyRadiance(d) * tint;
+        diff = vec3(1);
+        mv = project(F.prev.viewProj, vec4(d, 0)) - project(F.cam.viewProj, vec4(d, 0));
+        o.pos = F.cam.pos + d * 5e3;
+    } else {
+        float spread = 2 * length(F.cam.u) / float(F.size.y);
+        vec3 Le;
+        Surf s = fetchSurface(h, d, h.t * spread * exp2(F.lodBias), Le);
+        depth = dot(s.p - F.cam.pos, F.cam.f);
+        mv = project(F.prev.viewProj, vec4(s.p, 1)) - project(F.cam.viewProj, vec4(s.p, 1));
+        ns = s.ns;
+        rough = s.rough;
+        if (isEmissive(h)) {
+            LightPoint q;
+            lightAt(lightIndex(h), h.bary, q);
+            extra = (q.oneSided && dot(q.n, d) >= 0 ? vec3(0) : q.Le) * tint;
+            diff = min(extra, vec3(1));
+            o.pos = s.p;
+            rough = 1;
+        } else {
+            extra = Le * tint; // a glow that covers only part of a triangle
+            o = packSurface(s, g.t < INF ? SURF_GLASS : 0u);
+            Surf q = unpackSurface(o);
+            diff = q.diff * tint;
+            spec = envBrdf(q.f0, q.rough, max(dot(q.ns, -d), 0.0)) * tint;
+        }
+    }
+    Surfaces(F.surf).s[i] = o;
+    imageStore(imgExtra, p, vec4(min(extra, vec3(6e4)), g.t < INF ? g.t : 0));
+    imageStore(imgTint, p, vec4(tint, 1));
+    imageStore(imgDepth, p, vec4(depth));
+    imageStore(imgMotion, p, vec4(clamp(mv, vec2(-4e3), vec2(4e3)), 0, 0));
+    imageStore(imgNormal, p, vec4(ns, rough));
+    imageStore(imgDiffuse, p, vec4(diff, 1));
+    imageStore(imgSpecular, p, vec4(spec, 1));
+    imageStore(imgHitDist, p, vec4(0));
+}

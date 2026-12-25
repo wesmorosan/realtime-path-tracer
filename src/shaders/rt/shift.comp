@@ -1,0 +1,31 @@
+#version 460
+// Spatial reuse, part 1: shift this pixel's path to each of its partners.
+#include "common.glsl"
+#include "path.glsl"
+#include "pairs.glsl"
+layout(local_size_x = 8, local_size_y = 4) in;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!inside(p)) return;
+    uint i = pix(p), N = F.size.x * F.size.y;
+    Reservoir a = Reservoirs(F.resTemp).r[i];
+    Surf s = unpackSurface(Surfaces(F.surf).s[i]);
+    for (uint n = 0; n < F.spatialCount; n++) {
+        Shifted o;
+        o.F = vec3(0);
+        o.J = 0;
+        ivec2 q = partner(p, n);
+        if (s.valid && inside(q)) {
+            Surf t = unpackSurface(Surfaces(F.surf).s[pix(q)]);
+            if (similar(s, t, F.cam.pos)) {
+                float jac;
+                shiftPath(a, t, F.cam.pos, o.F, o.J, jac);
+                if (bad(o.F) || bad(o.J)) {
+                    o.F = vec3(0);
+                    o.J = 0;
+                }
+            }
+        }
+        Shifts(F.shifts).s[n * N + i] = o;
+    }
+}

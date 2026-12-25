@@ -1,0 +1,17 @@
+#version 460
+// Initial candidates: one path tree per pixel, resampled down to a single path.
+#include "common.glsl"
+#include "path.glsl"
+layout(local_size_x = 8, local_size_y = 4) in;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!inside(p)) return;
+    uint i = pix(p);
+    Surf s = unpackSurface(Surfaces(F.surf).s[i]);
+    Reservoir r = emptyReservoir();
+    vec3 total = vec3(0);
+    uint seed = pcg4d(uvec4(p, F.seedFrame, 0x9E3779B9u)).x;
+    if (s.valid) total = samplePaths(s, F.cam.pos, seed, r);
+    Reservoirs(F.resInit).r[i] = r;
+    if ((F.flags & FLAG_REFERENCE) != 0) imageStore(imgColor, p, vec4(total, 1));
+}

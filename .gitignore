@@ -1,0 +1,9 @@
+src/build/
+src/spv/
+src/ngx_cache/
+src/models/restaurant/
+src/*.exe
+src/*.dll
+shots/
+__pycache__/
+*.obj.bak

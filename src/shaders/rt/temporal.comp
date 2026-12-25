@@ -1,0 +1,63 @@
+#version 460
+// Temporal reuse with the generalised balance heuristic: the path from last frame is shifted here, ours is
+// shifted there.
+#include "common.glsl"
+#include "path.glsl"
+layout(local_size_x = 8, local_size_y = 4) in;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!inside(p)) return;
+    uint i = pix(p);
+    Reservoir a = Reservoirs(F.resInit).r[i];
+    Surf s = unpackSurface(Surfaces(F.surf).s[i]);
+    a.c = 1;
+    if (!s.valid || (F.flags & FLAG_TEMPORAL) == 0 || F.historyValid == 0) {
+        Reservoirs(F.resTemp).r[i] = a;
+        return;
+    }
+    vec2 base = vec2(p) + F.jitter + imageLoad(imgMotion, p).xy - F.prevJitter;
+    bool found = false;
+    uint qi = 0;
+    Surf sp;
+    for (uint t = 0; t < 5 && !found; t++) { // on a miss, look around for the same surface
+        vec4 u = rnd(a.seed ^ 0xA5A5A5A5u, t, 40u);
+        ivec2 q = ivec2(floor(base + (t == 0 ? u.xy : .5 + (u.xy - .5) * (4.0 + 6.0 * float(t)))));
+        if (!inside(q)) continue;
+        qi = pix(q);
+        sp = unpackSurface(Surfaces(F.surfPrev).s[qi]);
+        found = similar(s, sp, F.cam.pos);
+    }
+    if (!found) {
+        Reservoirs(F.resTemp).r[i] = a;
+        return;
+    }
+    Reservoir b = Reservoirs(F.resPrev).r[qi];
+    float cap = F.cCap;
+    if ((F.flags & FLAG_DUP_MAP) != 0)
+        cap = mix(F.cCap, F.cCapMin,
+                  pow(Floats(F.dup).f[qi], F.dupAlpha)); // many copies nearby: trust history less
+    b.c = min(b.c, cap);
+    if (bad(b.W) || bad(b.F)) { b.W = 0; }
+    vec3 Fb;
+    float Jb, jacB;
+    shiftPath(b, s, F.cam.pos, Fb, Jb, jacB);
+    vec3 Fa;
+    float Ja, jacA;
+    shiftPath(a, sp, F.prev.pos, Fa, Ja, jacA);
+    float pa = lum(a.F), pb = lum(Fb), wa = 0, wb = 0;
+    if (pa > 0) wa = a.c * pa / (a.c * pa + b.c * lum(Fa) * Ja) * pa * a.W;
+    if (pb > 0) wb = b.c * lum(b.F) / Jb / (b.c * lum(b.F) / Jb + a.c * pb) * pb * b.W * Jb;
+    if (bad(wa)) wa = 0;
+    if (bad(wb)) wb = 0;
+    float sum = wa + wb;
+    Reservoir r = a;
+    if (sum > 0 && rnd(a.seed, 200u, 0u).x * sum < wb) {
+        r = b;
+        r.F = Fb;
+        r.jac = jacB;
+    }
+    r.W = sum > 0 ? sum / lum(r.F) : 0;
+    r.c = a.c + b.c;
+    if (sum <= 0) r.info = 0;
+    Reservoirs(F.resTemp).r[i] = r;
+}

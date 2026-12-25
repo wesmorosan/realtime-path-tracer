@@ -1,0 +1,94 @@
+#version 460
+// Temporal anti-aliasing and upscaling behind the classic denoiser. Every frame samples the scene at slightly
+// different sub-pixel positions. Shown directly, that makes the picture tremble, so this pass collects the
+// samples at output resolution, each one weighted by how close it fell to the center of the output pixel.
+// Nothing in the scene moves by itself, so history is valid wherever the same things were visible before. The usual
+// test compares colors only, and it would erase a wire that this frame's samples happen to miss.
+// P.a = source view, P.b = history image to write (4 or 5), P.x and P.y = longest history at rest and in motion,
+// P.z = 1 when a setting changed and the history should give way quickly
+#include "post.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+// Averaging happens on compressed values. Otherwise one lamp inside a pixel would outvote everything else.
+vec3 squeeze(vec3 c) { return c / (1 + lum(c)); }
+vec3 expand(vec3 c) { return c / max(1 - lum(c), .002); }
+vec3 toYCoCg(vec3 c) { return vec3(dot(c, vec3(.25, .5, .25)), .5 * (c.r - c.b), dot(c, vec3(-.25, .5, -.25))); }
+vec3 fromYCoCg(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+
+// Catmull-Rom filter with 5 bilinear reads (Jimenez 2016). Plain bilinear reads would blur a little every frame.
+vec3 sharpHistory(int view, vec2 at) {
+    vec2 size = vec2(P.size), c = floor(at - .5) + .5, f = at - c;
+    vec2 w0 = f * (-.5 + f * (1 - .5 * f)), w1 = 1 + f * f * (-2.5 + 1.5 * f), w2 = f * (.5 + f * (2 - 1.5 * f)),
+         w3 = f * f * (-.5 + .5 * f), w12 = w1 + w2;
+    vec2 a = (c - 1) / size, b = (c + w2 / w12) / size, d = (c + 2) / size;
+    vec4 sum = vec4(textureLod(views[view], b, 0.0).rgb, 1) * (w12.x * w12.y);
+    sum += vec4(textureLod(views[view], vec2(b.x, a.y), 0.0).rgb, 1) * (w12.x * w0.y);
+    sum += vec4(textureLod(views[view], vec2(a.x, b.y), 0.0).rgb, 1) * (w0.x * w12.y);
+    sum += vec4(textureLod(views[view], vec2(d.x, b.y), 0.0).rgb, 1) * (w3.x * w12.y);
+    sum += vec4(textureLod(views[view], vec2(b.x, d.y), 0.0).rgb, 1) * (w12.x * w3.y);
+    return sum.rgb / sum.w;
+}
+
+// Did the previous frame see something at this depth here? Compared as ranges over a few pixels, because in a tree
+// every frame hits other leaves. Depths are measured from the current camera, and everything far away is equal.
+bool seenBefore(vec2 at, float near, float far) {
+    ivec2 mid = ivec2(floor(at - F.prevJitter));
+    float lo = 1e30, hi = 0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            ivec2 c = clamp(mid + ivec2(x, y), ivec2(0), ivec2(F.size) - 1);
+            vec3 pos = Surfaces(F.surfPrev).s[uint(c.y) * F.size.x + uint(c.x)].pos;
+            float z = min(dot(pos - F.cam.pos, F.cam.f), 1e3);
+            lo = min(lo, z);
+            hi = max(hi, z);
+        }
+    return lo < far * 1.01 && hi > near * .99;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, P.size))) return;
+    vec2 scale = vec2(P.size) / vec2(F.size), at = (vec2(p) + .5) / scale; // position in the traced image
+    ivec2 mid = ivec2(floor(at)), nearest = clamp(mid, ivec2(0), ivec2(F.size) - 1);
+    vec3 now = vec3(0), mean = vec3(0), square = vec3(0);
+    float weight = 0, front = 1e30, back = 0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            ivec2 q = clamp(mid + ivec2(x, y), ivec2(0), ivec2(F.size) - 1);
+            vec3 c = toYCoCg(squeeze(texelFetch(views[P.a], q, 0).rgb));
+            vec2 d = (vec2(mid + ivec2(x, y)) + .5 + F.jitter - at) * scale; // in output pixels
+            float w = exp(-2.2 * dot(d, d)), z = texelFetch(views[VIEW_DEPTH], q, 0).r;
+            now += c * w;
+            weight += w;
+            mean += c / 9;
+            square += c * c / 9;
+            back = max(back, z);
+            if (z < front) { // edges move with whatever is in front
+                front = z;
+                nearest = q;
+            }
+        }
+    now = weight > 1e-5 ? now / weight : mean;
+    vec2 move = texelFetch(views[VIEW_MOTION], nearest, 0).xy * scale, from = vec2(p) + .5 + move;
+    float still = 1 - clamp(length(move), 0.0, 1.0), count = 0;
+    vec3 old = now;
+    if (F.historyValid != 0 && all(greaterThan(from, vec2(0))) && all(lessThan(from, vec2(P.size)))) {
+        // At rest nothing can appear or disappear
+        float seen = still == 1 || seenBefore(from / scale, min(front, 1e3), min(back, 1e3)) ? 1 : 0;
+        int view = VIEW_HIST + 9 - P.b;
+        count = min(textureLod(views[view], from / vec2(P.size), 0.0).a, P.z > 0 ? 1 : mix(P.y, P.x, still)) * seen;
+        old = toYCoCg(sharpHistory(view, from));
+        // In motion, colors far outside the neighborhood are still pulled in: reflections slide over surfaces, and
+        // the edges of history are never perfectly clean.
+        vec3 r = old - mean, room = sqrt(max(square - mean * mean, 0.0)) * mix(1.25, 3.0, seen) +
+                                    mix(.004, mix(.03, 1.0, still), seen);
+        float k = max(abs(r.x) / room.x, max(abs(r.y) / room.y, abs(r.z) / room.z));
+        if (k > 1) {
+            old = mean + r / k;
+            count /= k;
+        }
+    }
+    float trust = clamp(weight, .01, 1.0);
+    vec3 c = max(fromYCoCg(mix(old, now, trust / (count + trust))), 0.0);
+    imageStore(imgHist[P.b], p, vec4(c, count + trust));
+    imageStore(imgOutput, p, vec4(expand(c), 1));
+}

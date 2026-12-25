@@ -1,0 +1,30 @@
+#version 460
+// Edge-avoiding a-trous wavelet filter (Dammertz et al. 2010). P.a = step, P.b = source view, P.x/y = normal
+// and depth sharpness, P.z = destination, P.w = last pass.
+#include "post.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, P.size))) return;
+    const float k[3] = float[](3.0 / 8, 1.0 / 4, 1.0 / 16);
+    vec3 n = texelFetch(views[VIEW_NORMAL], p, 0).xyz;
+    float z = texelFetch(views[VIEW_DEPTH], p, 0).r;
+    vec4 sum = vec4(0);
+    float w = 0, dz = max(abs(z - texelFetch(views[VIEW_DEPTH], min(p + 1, P.size - 1), 0).r), z * .001);
+    for (int y = -2; y <= 2; y++)
+        for (int x = -2; x <= 2; x++) {
+            ivec2 q = p + ivec2(x, y) * P.a;
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, P.size))) continue;
+            float g = k[abs(x)] * k[abs(y)] *
+                      pow(max(dot(n, texelFetch(views[VIEW_NORMAL], q, 0).xyz), 0.0), P.x) *
+                      exp(-abs(z - texelFetch(views[VIEW_DEPTH], q, 0).r) /
+                          (P.y * dz * float(P.a) * max(length(vec2(x, y)), 1)));
+            sum += texelFetch(views[P.b], q, 0) * g;
+            w += g;
+        }
+    sum /= max(w, 1e-6);
+    if (P.w > 0)
+        sum.rgb *=
+            texelFetch(views[VIEW_DIFFUSE], p, 0).rgb + texelFetch(views[VIEW_SPECULAR], p, 0).rgb + .01;
+    imageStore(imgHist[int(P.z)], p, sum);
+}

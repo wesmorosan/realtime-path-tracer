@@ -1,0 +1,64 @@
+#version 460
+// Self-test of the shift mapping (rtrt --check). Every path is shifted to a partner pixel and back again.
+// The round trip has to return the same integrand, and the two Jacobians have to multiply to one:
+// if they do not, reuse makes the picture brighter or darker than the path tracer it is built on.
+#include "common.glsl"
+uint why = 0; // line of path.glsl that rejected the shift
+#define REJECT                                                                                               \
+    {                                                                                                        \
+        why = min(uint(__LINE__), CHECK_LINES - 1u);                                                         \
+        return;                                                                                              \
+    }
+#include "path.glsl"
+#include "pairs.glsl"
+layout(local_size_x = 8, local_size_y = 4) in;
+layout(buffer_reference, scalar) buffer Stats { uint s[]; };
+void count(uint type, uint slot, uint n) { atomicAdd(Stats(F.stats).s[type * CHECK_SLOTS + slot], n); }
+void energy(uint type, uint slot, float e) {
+    count(type, slot,
+          uint(min(e * 64, 1e5) + rnd(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y, F.seedFrame).x));
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!inside(p)) return;
+    Reservoir a = Reservoirs(F.resInit).r[pix(p)];
+    Surf s = unpackSurface(Surfaces(F.surf).s[pix(p)]);
+    PathInfo i = unpackInfo(a.info);
+    if (!s.valid || !i.valid || !(a.W > 0)) return;
+    uint type = i.k == K_NONE ? 0u : i.k == i.d ? (i.nee ? 1u : 2u) : i.d == i.k + 1 ? (i.nee ? 3u : 4u) : 5u;
+    count(type, 0, 1);
+    vec3 f;
+    float J, jac;
+    shiftPath(a, s, F.cam.pos, f, J, jac);
+    float e = lum(a.F), w = e * a.W * F.exposure;
+    energy(type, 8, w); // onto itself: nothing may change
+    if (!(lum(f) > 0)) {
+        count(type, 1, 1);
+        energy(type, 9, w);
+        count(type, 16 + why, 1);
+    } else if (abs(lum(f) / e - 1) > .02 || abs(J - 1) > .02)
+        count(type, 2, 1);
+    ivec2 q = partner(p, uint(p.x + p.y) % 3u);
+    if (partner(q, uint(p.x + p.y) % 3u) != p) count(type, 7, 1);
+    if (!inside(q)) return;
+    Surf t = unpackSurface(Surfaces(F.surf).s[pix(q)]);
+    if (!similar(s, t, F.cam.pos)) return;
+    Reservoir b = a;
+    shiftPath(a, t, F.cam.pos, b.F, J, b.jac);
+    if (!(lum(b.F) > 0) || !(J > 0)) {
+        count(type, 6, 1);
+        return;
+    }
+    energy(type, 10, w);
+    count(type, 3, 1);
+    float K;
+    shiftPath(b, s, F.cam.pos, f, K, jac);
+    if (!(lum(f) > 0)) {
+        count(type, 4, 1);
+        energy(type, 11, w);
+        count(type, 16 + CHECK_LINES + why, 1);
+    } else if (abs(lum(f) / e - 1) > .02 || abs(J * K - 1) > .02) {
+        count(type, 5, 1);
+        energy(type, 12, w);
+    }
+}

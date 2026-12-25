@@ -1,0 +1,37 @@
+#version 460
+// The history filter: reproject last frame, average it with the new one.
+// Kept as a baseline. P.a = index of the history image to write.
+#include "post.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, P.size))) return;
+    vec3 albedo =
+             texelFetch(views[VIEW_DIFFUSE], p, 0).rgb + texelFetch(views[VIEW_SPECULAR], p, 0).rgb + .01,
+         now = texelFetch(views[VIEW_COLOR], p, 0).rgb / albedo;
+    Surface s = Surfaces(F.surf).s[uint(p.y * P.size.x + p.x)];
+    vec4 h = vec4(0);
+    float w = 0;
+    if (F.historyValid != 0) {
+        vec2 q = vec2(p) + texelFetch(views[VIEW_MOTION], p, 0).xy;
+        ivec2 b = ivec2(floor(q));
+        vec2 f = q - vec2(b);
+        vec3 n = octDecode(s.ns);
+        float depth = distance(s.pos, F.cam.pos);
+        for (int i = 0; i < 4; i++) {
+            ivec2 o = ivec2(i & 1, i >> 1), c = b + o;
+            if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, P.size))) continue;
+            Surface t = Surfaces(F.surfPrev).s[uint(c.y * P.size.x + c.x)];
+            if (((t.flags ^ s.flags) & SURF_VALID) != 0) continue;
+            if ((s.flags & SURF_VALID) != 0 &&
+                (dot(octDecode(t.ns), n) < .9 || distance(t.pos, s.pos) > .03 * depth))
+                continue;
+            float k = (o.x == 1 ? f.x : 1 - f.x) * (o.y == 1 ? f.y : 1 - f.y);
+            h += texelFetch(views[VIEW_HIST + 1 - P.a], c, 0) * k;
+            w += k;
+        }
+    }
+    h = w > .01 ? h / w : vec4(0);
+    float count = min(h.a + 1, P.x);
+    imageStore(imgHist[P.a], p, vec4(mix(h.rgb, now, 1 / count), count));
+}

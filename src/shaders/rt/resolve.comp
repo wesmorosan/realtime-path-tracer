@@ -1,0 +1,86 @@
+#version 460
+// Spatial reuse, part 2: pairwise MIS over the partners, then shading. The color uses the vector-valued
+// weights (sum of w_i in RGB), which removes most of the color noise for free.
+#include "common.glsl"
+#include "path.glsl"
+#include "pairs.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!inside(p)) return;
+    uint i = pix(p), N = F.size.x * F.size.y;
+    vec4 extra = imageLoad(imgExtra, p);
+    vec3 tint = imageLoad(imgTint, p).rgb, color = vec3(0);
+    if ((F.flags & FLAG_REFERENCE) != 0)
+        color = imageLoad(imgColor, p).rgb;
+    else {
+        Reservoir a = Reservoirs(F.resTemp).r[i], r = a;
+        Surf s = unpackSurface(Surfaces(F.surf).s[i]);
+        uint cnt = (F.flags & FLAG_SPATIAL) != 0 && s.valid ? F.spatialCount : 0u;
+        float S = 0;
+        bool ok[3];
+        uint qi[3];
+        float qc[3];
+        for (uint n = 0; n < cnt; n++) {
+            ivec2 q = partner(p, n);
+            ok[n] = inside(q);
+            if (!ok[n]) continue;
+            qi[n] = pix(q);
+            ok[n] = similar(s, unpackSurface(Surfaces(F.surf).s[qi[n]]), F.cam.pos);
+            if (ok[n]) {
+                qc[n] = Reservoirs(F.resTemp).r[qi[n]].c;
+                S += qc[n];
+            }
+        }
+        float total = S + a.c, pa = lum(a.F), mc = a.c / total, sum = 0;
+        r.c = min(total, 255.0);
+        for (uint n = 0; n < cnt; n++) {
+            if (!ok[n]) continue;
+            Reservoir b = Reservoirs(F.resTemp).r[qi[n]];
+            Shifted mine = Shifts(F.shifts).s[n * N + i], theirs = Shifts(F.shifts).s[n * N + qi[n]];
+            if (pa > 0) mc += b.c / total * (a.c * pa) / (S * lum(mine.F) * mine.J + a.c * pa);
+            float pb = lum(theirs.F);
+            if (!(pb > 0) || !(theirs.J > 0) || !(b.W > 0)) continue;
+            float pn = S * lum(b.F) / theirs.J, m = b.c / total * pn / (pn + a.c * pb),
+                  w = m * pb * b.W * theirs.J;
+            if (bad(w) || !(w > 0)) continue;
+            color += m * theirs.F * b.W * theirs.J;
+            sum += w;
+            if (rnd(i, F.seedFrame, 210u + n).x * sum < w) {
+                float c = r.c;
+                r = b;
+                r.c = c;
+                r.F = theirs.F;
+                r.jac = b.jac * theirs.J;
+            }
+        }
+        float w = mc * pa * a.W;
+        if (bad(w)) w = 0;
+        color += mc * a.F * (bad(a.W) ? 0 : a.W);
+        sum += w;
+        if (sum > 0 && rnd(i, F.seedFrame, 214u).x * sum < w) {
+            float c = r.c;
+            r = a;
+            r.c = c;
+        }
+        r.W = sum > 0 ? sum / max(lum(r.F), 1e-30) : 0;
+        if (!(sum > 0) || bad(r.W)) {
+            r.info = 0;
+            r.W = 0;
+        }
+        if ((F.flags & FLAG_VEC_WEIGHT) == 0) color = r.F * r.W;
+        Reservoirs(F.resOut).r[i] = r;
+    }
+    if (bad(color)) color = vec3(0);
+    float y = lum(color);
+    if (F.fireflyClamp > 0 && y > F.fireflyClamp && (F.flags & (FLAG_REFERENCE | FLAG_ACCUM)) == 0)
+        color *= F.fireflyClamp / y;
+    color = color * tint + extra.rgb;
+    if ((F.flags & (FLAG_REFERENCE | FLAG_ACCUM)) != 0) {
+        vec4 h = F.accum == 0 ? vec4(0) : imageLoad(imgAccum, p);
+        h = vec4(h.rgb + color, h.a + 1);
+        imageStore(imgAccum, p, h);
+        color = h.rgb / h.a;
+    }
+    imageStore(imgColor, p, vec4(min(color * F.exposure, vec3(6e4)), 1));
+}

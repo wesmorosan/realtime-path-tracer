@@ -1,0 +1,21 @@
+#version 460
+// How many neighbors hold a copy of the same path? Estimated from 48 of the 288 pixels around us.
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!inside(p)) return;
+    uint i = pix(p), seed = Reservoirs(F.resOut).r[i].seed;
+    float n = 0;
+    if (Reservoirs(F.resOut).r[i].info != 0)
+        for (uint k = 0; k < 12; k++) {
+            vec4 u = rnd(i, F.index, k);
+            ivec4 o = ivec4(u * 17.0) - 8;
+            ivec2 q[4] = ivec2[](o.xy, o.zw, ivec2(-o.y, o.x), ivec2(-o.w, o.z));
+            for (int j = 0; j < 4; j++) {
+                ivec2 c = p + q[j];
+                if (q[j] != ivec2(0) && inside(c) && Reservoirs(F.resOut).r[pix(c)].seed == seed) n += 1;
+            }
+        }
+    Floats(F.dup).f[i] = n / 48.0;
+}

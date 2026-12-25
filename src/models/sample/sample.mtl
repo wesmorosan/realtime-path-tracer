@@ -1,0 +1,70 @@
+newmtl plaster
+Kd 0.78 0.76 0.72
+Pr 0.9
+Pm 0
+Ns 3.04832
+Ke 0 0 0
+
+newmtl clay
+Kd 0.62 0.22 0.13
+Pr 0.8
+Pm 0
+Ns 4.88281
+Ke 0 0 0
+
+newmtl moss
+Kd 0.16 0.32 0.2
+Pr 0.8
+Pm 0
+Ns 4.88281
+Ke 0 0 0
+
+newmtl oak
+Kd 0.45 0.29 0.16
+Pr 0.5
+Pm 0
+Ns 32
+Ke 0 0 0
+
+newmtl stone
+Kd 0.55 0.55 0.56
+Pr 0.7
+Pm 0
+Ns 8.32986
+Ke 0 0 0
+
+newmtl brass
+Kd 0.9 0.68 0.33
+Pr 0.22
+Pm 1
+Ns 853.767
+Ke 0 0 0
+
+newmtl steel
+Kd 0.82 0.84 0.87
+Pr 0.06
+Pm 1
+Ns 154321
+Ke 0 0 0
+
+newmtl ink
+Kd 0.05 0.06 0.09
+Pr 0.25
+Pm 0
+Ns 512
+Ke 0 0 0
+
+newmtl lamp
+Kd 1 0.86 0.68
+Pr 1
+Pm 0
+Ns 2
+Ke 14 12.04 9.52
+
+newmtl neon
+Kd 0.35 0.65 1
+Pr 1
+Pm 0
+Ns 2
+Ke 3.15 5.85 9
+
