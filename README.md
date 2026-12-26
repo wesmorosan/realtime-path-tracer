@@ -17,9 +17,9 @@ The test scene has 122 million instanced triangles, 44,925 of them light sources
 
 ## Da Vinci's Workshop
 
-[![The camera moves through Leonardo's workshop, lit by the sun through the windows](docs/davinci/preview.webp)](docs/davinci/workshop.mp4?raw=true)
+[![The camera moves through Leonardo's workshop, lit by the sun through the windows](docs/davinci/preview.webp)](https://wesmorosan.github.io/realtime-path-tracer/davinci/workshop.mp4)
 
-**[Download the video in 1080p](docs/davinci/workshop.mp4?raw=true)** (22 seconds, 9 MB)
+**[Watch the video in 1080p](https://wesmorosan.github.io/realtime-path-tracer/davinci/workshop.mp4)** (22 seconds)
 
 The scene has 674 million triangles and comes as a 70 GB archive. The converter in `tools/usd` turns it into one 2 GB file that fits on an 8 GB graphics card: it thins out meshes that are denser than the picture can show, reads the tiled textures and lights the room with the sky and a sun.
 
