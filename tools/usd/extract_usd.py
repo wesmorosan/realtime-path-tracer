@@ -10,6 +10,14 @@ What it does
   * converts to metres and Y up
   * reads MDL materials: parses the .mdl text for defaults, then applies the USD overrides
   * bakes texture scale / rotation / cubic projection into the vertex UVs
+  * splits materials with tiled textures (<UDIM>) into one material per tile
+
+Options after the three paths:
+    --root=<folder>   folder that texture names are relative to, when it is not the folder of the stage
+    --skip=<text>     leave out everything whose path contains the text. Can be repeated
+    --only=<text>     convert only meshes whose path contains the text
+    --most=<number>   most triangles that a single mesh may keep, 40000 unless given
+    --grain=<mm>      size of the smallest triangles worth keeping, 4 unless given
 """
 import hashlib, json, math, os, re, sys
 stage_path, out_dir, usd_dlls = sys.argv[1:4]
@@ -19,8 +27,12 @@ np.seterr(over='ignore')
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade
 
 SKIP = tuple(a[7:] for a in sys.argv[4:] if a.startswith('--skip='))
+ONLY = next((a[7:] for a in sys.argv[4:] if a.startswith('--only=')), '')
+MOST = int(next((a[7:] for a in sys.argv[4:] if a.startswith('--most=')), 40000))
+GRAIN = float(next((a[8:] for a in sys.argv[4:] if a.startswith('--grain=')), 4)) / 1000
 os.makedirs(out_dir, exist_ok=True)
-root = os.path.dirname(os.path.abspath(stage_path)).replace('\\', '/')
+root = next((a[7:] for a in sys.argv[4:] if a.startswith('--root=')), os.path.dirname(os.path.abspath(stage_path)))
+root = os.path.abspath(root).replace('\\', '/')
 stage = Usd.Stage.Open(stage_path)
 xf = UsdGeom.XformCache(0)
 MPU = UsdGeom.GetStageMetersPerUnit(stage)
@@ -115,6 +127,22 @@ def usd_inputs(shader):
         elif isinstance(v, (bool, int, float)): out[i.GetBaseName()] = v
     return out
 
+def upstream(shader, name, depth=0):
+    """The first texture behind a connected input. Blends list their base layer first, so stains and dirt on top are left out."""
+    i = shader.GetInput(name)
+    if not i or depth > 8: return ''
+    for a in UsdShade.Utils.GetValueProducingAttributes(i):
+        v = a.Get()
+        if isinstance(v, Sdf.AssetPath) and v.path:
+            layer = next(s.layer for s in a.GetPropertyStack() if s.default is not None)
+            return os.path.normpath(v.resolvedPath or layer.ComputeAbsolutePath(v.path)).replace('\\', '/')
+        if a.GetPrim() == shader.GetPrim(): continue
+        node = UsdShade.Shader(a.GetPrim())
+        for n in node.GetInputs():
+            hit = upstream(node, n.GetBaseName(), depth + 1)
+            if hit: return hit
+    return ''
+
 def rel(p): return p[len(root) + 1:] if p.lower().startswith(root.lower()) else p
 
 # --------------------------------------------------------------------------- material description
@@ -161,7 +189,11 @@ def procedural(m, f, sub, p, tdir):
     elif f == 'Paint_Gun_Metal': tint(m, p.get('base_color', [.08] * 3)); m.update(metal=.6, rough=.35)
     elif f == 'Light_5000K' or f == 'Light_1900K': pass
     elif f == 'Water_Opaque': tint(m, [.02, .035, .05]); m.update(rough=.08, nrmTex=T('Water_Opaque_Water_Normal.png'), nrm=.35)
-    elif f == 'OmniSurface': tint(m, p.get('diffuse_reflection_color', [.8, .78, .7])); m['rough'] = .8
+    elif f.startswith('OmniSurface'):
+        tint(m, p.get('diffuse_reflection_color', [.8, .78, .7])); m['rough'] = .8
+        t = lambda k: rel(p[k]['tex']) if isinstance(p.get(k), dict) and p[k]['tex'] else ''
+        image = t('diffuse_reflection_color_image') or t('subsurface_transmission_color_image') or p.get('preview color', '')
+        if image: m.update(baseTex=image, base=[1, 1, 1], nrmTex=t('geometry_normal_image'), rough=.5)
     else: return False
     return True
 
@@ -171,16 +203,28 @@ def describe(bound):
     for c in Usd.PrimRange(prim, Usd.TraverseInstanceProxies()):
         if c.GetTypeName() == 'Shader':
             s = UsdShade.Shader(c); src = c.GetAttribute('info:mdl:sourceAsset')
-            if src and src.Get(): sh = s; break
+            if src and src.Get():
+                if src.Get().path.startswith('nvidia/'): continue            # helper nodes of a shader graph
+                sh = s; break
             f = s.GetInput('file')
             if f and f.Get(): m.update(baseTex=rel(usd_inputs(s)['file']['tex']), base=[1, 1, 1], rough=.75, spec=.4, src='preview')
-    if not sh: return m
+    preview = next((UsdShade.Shader(c) for c in Usd.PrimRange(prim, Usd.TraverseInstanceProxies()) if c.GetAttribute('info:id').Get() == 'UsdPreviewSurface'), None)
+    color = upstream(preview, 'diffuseColor') if preview else ''
+    if not sh:
+        if color: m['baseTex'] = rel(color)
+        return m
+    m['baseTex'] = ''
     a = sh.GetPrim().GetAttribute('info:mdl:sourceAsset').Get()
     f = os.path.splitext(os.path.basename(a.path))[0]; path = (a.resolvedPath or '').replace('\\', '/')
     si = sh.GetPrim().GetAttribute('info:mdl:sourceAsset:subIdentifier'); sub = (si.Get() if si else '') or f
     sub = sub.split('(')[0].split('::')[-1]
     p = dict(mdl_defaults(path, sub)) if path and os.path.exists(path) else {}
     p.update(usd_inputs(sh)); m['src'] = f; m['sub'] = sub
+    if color: p['preview color'] = rel(color)
+    c = sh.GetInput('diffuse_color_constant')
+    if c and c.HasConnectedSource() and not (p.get('diffuse_texture') or {}).get('tex'):
+        t = upstream(sh, 'diffuse_color_constant')                                       # the constant is only a placeholder here
+        if t: p['diffuse_texture'] = {'tex': t}
     g = lambda k, d: d if p.get(k) is None else p[k]
     tx = lambda k: rel(p[k]['tex']) if isinstance(p.get(k), dict) and p[k]['tex'] else ''
     if 'Glass' in f and 'Pendant' not in m['name']:
@@ -204,6 +248,17 @@ def describe(bound):
     return m
 
 mats = []; mat_id = {}; mat_cache = {}
+def remember(d):
+    h = json.dumps(d, sort_keys=True)
+    if h not in mat_id: mat_id[h] = len(mats); mats.append(d)
+    return mat_id[h]
+
+TEXTURES = ('baseTex', 'alphaTex', 'roughTex', 'metalTex', 'nrmTex')
+def tiled(i): return any('<UDIM>' in mats[i][k] for k in TEXTURES)
+def tile(i, n):
+    """The same material with the textures of one UDIM tile."""
+    return remember({**mats[i], **{k: mats[i][k].replace('<UDIM>', str(n)) for k in TEXTURES}})
+
 def material(bound, path):
     if bound:
         k = str(bound.GetPath())
@@ -217,10 +272,8 @@ def material(bound, path):
         elif 'bench' in k: d.update(base=[.035, .10, .11], rough=.85, spec=.3)
         elif 'bark' in k: d.update(base=[.11, .08, .055], rough=.9)
     if 'Pendant' in d['name'] and d.get('baseTex'): d.update(emis=[900, 900, 900], emisTex=True, rough=.12)
-    h = json.dumps(d, sort_keys=True)
-    if h not in mat_id: mat_id[h] = len(mats); mats.append(d)
-    mat_cache[k] = mat_id[h]
-    return mat_id[h]
+    mat_cache[k] = remember(d)
+    return mat_cache[k]
 
 # --------------------------------------------------------------------------------------- geometry
 files = {k: open(os.path.join(out_dir, k + '.bin'), 'wb') for k in ('pos', 'nrm', 'uv', 'idx')}
@@ -239,6 +292,22 @@ def corner(values, interp, vi, face_of, corner_id):
     if interp == 'uniform': return values[face_of]
     return np.broadcast_to(values[0], (len(vi),) + values.shape[1:])
 
+def thin_out(pts, tri, world, path):
+    """A quick first pass for extremely dense meshes: merges points that are much closer than the final triangles will be.
+    Returns the new points and the triangles that are left, or None when the mesh is not that dense."""
+    if len(tri) < 60000: return None
+    step = len(tri) // 200000 + 1; q = pts[tri[::step]] @ world[:3, :3] * MPU
+    area = np.linalg.norm(np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]), axis=1).sum() / 2 * step; limit = allowance(area, path)
+    if len(tri) < 5 * limit or area <= 0: return None
+    scale = abs(np.linalg.det(world[:3, :3])) ** (1 / 3) or 1; cell = .4 * math.sqrt(2 * area / limit) / (MPU * scale)
+    g = ((pts - pts.min(0)) / cell).astype(np.int64); _, inv = np.unique((g[:, 0] * 2097152 + g[:, 1]) * 2097152 + g[:, 2], return_inverse=True); inv = inv.ravel()
+    n = np.bincount(inv); mid = np.stack([np.bincount(inv, pts[:, a]) / n for a in range(3)], 1)
+    t = inv[tri]; left = np.flatnonzero((t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])); t = t[left]
+    first = t.argmin(1); r = np.arange(len(t)); m = len(n)                                # keeps the winding, so both sides of a sheet survive
+    key = (t[r, first] * m + t[r, (first + 1) % 3]).astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15) ^ t[r, (first + 2) % 3].astype(np.uint64)
+    _, one = np.unique(key, return_index=True)
+    return mid[inv], left[np.sort(one)]
+
 def read_mesh(p, world):
     m = UsdGeom.Mesh(p); api = UsdGeom.PrimvarsAPI(p)
     pts = np.array(m.GetPointsAttr().Get() or [], np.float64).reshape(-1, 3)
@@ -248,6 +317,8 @@ def read_mesh(p, world):
     tf = np.repeat(np.arange(len(cnt)), nt); k = np.arange(nt.sum()) - np.repeat(np.cumsum(nt) - nt, nt)
     c = np.stack([start[tf], start[tf] + k + 1, start[tf] + k + 2], 1)                    # fan triangulation, corner ids
     if m.GetOrientationAttr().Get() == 'leftHanded': c = c[:, ::-1]
+    thin = thin_out(pts, vix[c], world, str(p.GetPath()))
+    if thin: pts, left = thin; c, tf = c[left], tf[left]
     # material per face
     fm = np.full(len(cnt), -1); path = str(p.GetPath())
     for g in UsdGeom.Subset.GetAllGeomSubsets(m):
@@ -265,7 +336,7 @@ def read_mesh(p, world):
         try: N = corner(src, pv.GetInterpolation() if pv else m.GetNormalsInterpolation(), vi, ff, ci).copy()
         except IndexError: N = None
     if N is None:
-        acc = np.zeros_like(pts); np.add.at(acc, vi, np.repeat(gn, 3, 0)); acc /= np.maximum(np.linalg.norm(acc, axis=1, keepdims=True), 1e-20)
+        each = np.repeat(gn, 3, 0); acc = np.stack([np.bincount(vi, each[:, a], len(pts)) for a in range(3)], 1); acc /= np.maximum(np.linalg.norm(acc, axis=1, keepdims=True), 1e-20)
         N = acc[vi]; flat = np.repeat(gn, 3, 0); hard = (N * flat).sum(1) < .6; N[hard] = flat[hard]
     ln = np.linalg.norm(N, axis=1, keepdims=True); N = np.where(ln > 1e-8, N / np.maximum(ln, 1e-20), np.repeat(gn, 3, 0))
     # texture coordinates, with each material's transform baked in
@@ -285,12 +356,21 @@ def read_mesh(p, world):
             ax = np.abs(n).argmax(1); r = np.arange(len(q))
             uv[s] = np.stack([q[r, np.where(ax == 0, 1, 0)], q[r, np.where(ax == 2, 1, 2)]], 1)
         t = math.radians(d['r']); x = uv[s] * d['s']; uv[s] = x @ np.array([[math.cos(t), math.sin(t)], [-math.sin(t), math.cos(t)]]) + d['t']
+    # tiles are numbered 1001 to 1010 from left to right, and the next row up starts at 1011
+    for i in np.unique(tm):
+        if tiled(i):
+            s = np.flatnonzero(tm == i); mid = np.floor(uv.reshape(-1, 3, 2)[s].mean(1)).astype(int)
+            number = 1001 + np.clip(mid[:, 0], 0, 9) + 10 * np.clip(mid[:, 1], 0, 99)
+            for n in np.unique(number): tm[s[number == n]] = tile(i, n)
     uv[:, 1] = 1 - uv[:, 1]
     # merge identical corners
     order = np.argsort(tm, kind='stable'); tri = np.arange(len(ci)).reshape(-1, 3)[order]; tm = tm[order]
     pos = (pts[vi] @ C.T).astype(np.float32); nn = octa(N @ (C / MPU).T); u32 = uv.astype(np.float32)
     rec = np.concatenate([pos.view(np.uint32), nn.view(np.uint32).reshape(-1, 1), np.round(u32 * 8192).astype(np.int64).astype(np.uint32)], 1)
-    _, first, invx = np.unique(rec.view([('', np.uint32)] * rec.shape[1]).ravel(), return_index=True, return_inverse=True)
+    # comparing one 64-bit hash per corner is several times faster than comparing whole records
+    h = np.zeros(len(rec), np.uint64)
+    for a in range(rec.shape[1]): h = (h ^ rec[:, a]) * np.uint64(0x9E3779B97F4A7C15); h ^= h >> np.uint64(29)
+    _, first, invx = np.unique(h, return_index=True, return_inverse=True)
     idx = invx.ravel()[tri].astype(np.uint32)
     cuts = np.flatnonzero(np.diff(tm)) + 1; b = [0, *cuts.tolist(), len(tm)]
     return pos[first], nn[first], u32[first], idx, [(int(tm[x]), x, y - x) for x, y in zip(b[:-1], b[1:])]
@@ -300,21 +380,31 @@ def simplify(pos, nn, uv, idx, runs, world, limit):
     solid = [r for r in runs if not mats[r[0]]['cut']]; budget = sum(r[2] for r in solid)
     if budget <= limit: return pos, nn, uv, idx, runs
     scale = abs(np.linalg.det(world[:3, :3])) ** (1 / 3) or 1; cell = .0008 / scale; tm = np.concatenate([np.full(c, a) for a, _, c in runs]); vm = np.zeros(len(pos), np.int64); vm[idx.ravel()] = np.repeat(tm, 3)
-    d = np.sign(np.stack([nn[:, 0], nn[:, 1], 32767 - np.abs(nn.astype(int)).sum(1)], 1)) + 1; side = d @ [9, 3, 1]; lo = pos.min(0)
+    d = np.sign(np.stack([nn[:, 0], nn[:, 1], 32767 - np.abs(nn.astype(int)).sum(1)], 1)) + 1; side = (d @ [9, 3, 1]).astype(np.int64); lo = pos.min(0)
+    e = pos[idx]; area = np.linalg.norm(np.cross(e[:, 1] - e[:, 0], e[:, 2] - e[:, 0]), axis=1).sum() / 2 * scale ** 2; cell = max(cell, .75 * math.sqrt(2 * area / limit) / scale)
     while True:
-        q = ((pos - lo) / cell).astype(np.int64); key = ((q[:, 0] * 2097152 + q[:, 1]) * 2097152 + q[:, 2]) * 27 + side; key = key ^ (vm * 0x1E3779B97F4A7C15)
-        _, first, inv = np.unique(key, return_index=True, return_inverse=True); t = inv.ravel()[idx]; ok = (t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])
-        t, m = t[ok], tm[ok]; r = np.sort(t, 1); _, u = np.unique(r.view([('', r.dtype)] * 3).ravel(), return_index=True); u.sort(); t, m = t[u], m[u]
+        # Everything inside a cell moves to the same point, so neighbours never come apart. Normals and texture coordinates stay separate.
+        q = ((pos - lo) / cell).astype(np.int64); _, at = np.unique((q[:, 0] * 2097152 + q[:, 1]) * 2097152 + q[:, 2], return_inverse=True); at = at.ravel()
+        _, first, inv = np.unique((at.astype(np.int64) * 27 + side) ^ (vm * 0x1E3779B97F4A7C15), return_index=True, return_inverse=True); inv = inv.ravel()
+        g = at[idx]; ok = np.flatnonzero((g[:, 0] != g[:, 1]) & (g[:, 1] != g[:, 2]) & (g[:, 0] != g[:, 2])); g = g[ok]
+        a = g.argmin(1); r = np.arange(len(g)); n = int(at.max()) + 1                    # one triangle for every three cells and winding
+        _, u = np.unique((g[r, a] * n + g[r, (a + 1) % 3]).astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15) ^ g[r, (a + 2) % 3].astype(np.uint64), return_index=True)
+        ok = ok[np.sort(u)]; t, m = inv[idx[ok]], tm[ok]
         if len(t) <= limit * 1.15 or cell * scale > .06: break
         cell *= 1.35
-    n = np.bincount(inv.ravel()); p = np.stack([np.bincount(inv.ravel(), pos[:, a]) / n for a in range(3)], 1).astype(np.float32); used = np.unique(t); back = np.zeros(len(p), np.uint32); back[used] = np.arange(len(used))
+    if not len(t): return pos, nn, uv, idx, runs
+    k = np.bincount(at); mid = np.stack([np.bincount(at, pos[:, a]) / k for a in range(3)], 1).astype(np.float32)
+    used = np.unique(t); back = np.zeros(len(first), np.uint32); back[used] = np.arange(len(used)); keep = first[used]
     cuts = np.flatnonzero(np.diff(m)) + 1; b = [0, *cuts.tolist(), len(m)]
-    return p[used], nn[first][used], uv[first][used], back[t], [(int(m[x]), x, y - x) for x, y in zip(b[:-1], b[1:]) if y > x]
+    return mid[at[keep]], nn[keep], uv[keep], back[t], [(int(m[x]), x, y - x) for x, y in zip(b[:-1], b[1:]) if y > x]
 
 def budget_for(r, world, path):
-    """Triangles worth keeping: about one per 4 mm x 4 mm of surface, because the camera is rarely closer than two metres."""
-    p = r[0] @ world[:3, :3] * MPU; t = r[3]; area = np.linalg.norm(np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]), axis=1).sum() / 2
-    return int(min(6000 if 'context' in path.lower() else 40000, max(400, area / (.5 * .004 ** 2))))
+    """Triangles worth keeping: about two per GRAIN x GRAIN of surface, because the camera is rarely closer than two metres."""
+    p = r[0] @ world[:3, :3]; t = r[3]; area = np.linalg.norm(np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]), axis=1).sum() / 2      # positions are in metres already
+    return allowance(area, path)
+
+def allowance(area, path):
+    return int(min(6000 if 'context' in path.lower() else MOST, max(400, area / (.5 * GRAIN ** 2))))
 
 def add_instance(i, world): 
     w = np.array(world); A = C @ w[:3, :3].T @ CI; t = C @ w[3, :3]
@@ -329,7 +419,7 @@ def mesh_index(p, world):
         m = UsdGeom.Mesh(p); h = hashlib.md5()
         for a in (m.GetPointsAttr(), m.GetFaceVertexCountsAttr(), m.GetFaceVertexIndicesAttr(), m.GetNormalsAttr()):
             v = a.Get()
-            if v is not None: h.update(np.array(v).tobytes())
+            if v is not None: v = np.array(v); h.update(str(v.shape).encode() + v[::13].tobytes())      # copies are exact, so a sample tells them apart
         for g in [p] + [x.GetPrim() for x in UsdGeom.Subset.GetAllGeomSubsets(m)]:
             i = material(UsdShade.MaterialBindingAPI(g).ComputeBoundMaterial()[0], str(p.GetPath())); h.update(str(i).encode())
             if mats[i]['uv']['proj'] and mats[i]['uv']['world']: h.update(np.array(world).round(4).tobytes())
@@ -343,7 +433,7 @@ def mesh_index(p, world):
     mesh_key[k] = len(meshes); meshes.append(dict(v=nv_total, nv=len(pos), i=ni_total, nt=len(idx), runs=runs, path=str(p.GetPath())))
     nv_total += len(pos); ni_total += len(idx)
     g = '/'.join(str(p.GetPath()).split('/')[2:5]); by_group[g] = by_group.get(g, 0) + len(idx)
-    if len(meshes) % 1000 == 0: print(len(meshes), 'unique', round(ni_total / 1e6, 2), 'M', sorted(((v, k) for k, v in by_group.items()), reverse=True)[:4], flush=True)
+    if len(meshes) % 250 == 0: print(len(meshes), 'unique', round(ni_total / 1e6, 2), 'M', sorted(((v, k) for k, v in by_group.items()), reverse=True)[:4], flush=True)
     return mesh_key[k]
 
 def visible(p): return UsdGeom.Imageable(p).ComputeVisibility() != 'invisible'
@@ -368,7 +458,7 @@ for p in it:
             for n, x in zip(proto, X):
                 if n == j:
                     for i, w in parts: add_instance(i, w * x * top)
-    elif t == 'Mesh' and visible(p):
+    elif t == 'Mesh' and ONLY in path and visible(p):
         w = xf.GetLocalToWorldTransform(p); i = mesh_index(p, w)
         if i >= 0: add_instance(i, w)
         done += 1

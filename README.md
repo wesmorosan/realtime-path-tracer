@@ -98,7 +98,22 @@ Without a scene the program opens a small sample room. To open your own, drop it
 - `--scale 0.01` and `--up z` correct files that state their unit or axis wrongly.
 - Large textures are reduced until the scene fits into graphics memory.
 
-The restaurant is NVIDIA's *Restaurant* demo pack from the Omniverse sample scenes. Its license does not allow redistribution, so this repository contains only the converter in `tools/usd`:
+### Large USD scenes
+
+Two scenes by NVIDIA were converted with the tools in `tools/usd`: the *Restaurant* demo pack from the Omniverse samples, and *Da Vinci's Workshop* with 674 million triangles. The scenes are not part of this repository, only the converters. The license of the restaurant does not allow redistribution, and the workshop is a 70 GB download with a license for noncommercial use.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\usd\import_davinci.ps1 -Zip <Distributable_2023_Davinci_v2.zip> -Work <folder with 15 GB of space>
+```
+
+The script runs the four steps below and can be interrupted at any time. For other USD scenes, run the steps yourself. Each file explains its options at the top.
+
+| Step | Tool | Result |
+|---|---|---|
+| 1 | `unpack_stage.py` | The scene description without the textures, which are read from the archive later |
+| 2 | `extract_usd.py` | Triangles, instances, materials, lights and cameras. Meshes are thinned out to a given detail, and tiled textures (UDIM) become one material per tile |
+| 3 | `make_sky.py` | Optional: a panorama as the sky, with a sun |
+| 4 | `pack_scene.py` | One `.rts` file with compressed textures |
 
 ```powershell
 & "<Blender>\4.1\python\bin\python.exe" tools\usd\extract_usd.py <stage.usd> <work folder> "<Blender>\blender.shared"

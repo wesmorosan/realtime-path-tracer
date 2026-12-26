@@ -1,22 +1,39 @@
 """Step 2 of 2: pack the extracted stage into one .rts file the renderer can load quickly.
 
     python pack_scene.py <extract_dir> <textures.zip | textures_dir> <zip prefix or ''> <sky.npy or ''> <out.rts>
+
+Options:
+    --max=512                       largest texture size, for scenes with very many textures
+    --swap=/render/:/renderLow/     read textures from another folder, when a scene brings smaller versions
+    --no-lights                     leave out lamps without a body, which some renderers hide from the camera
+    --exposure=<number>             brightness when the scene opens, and a sky in its true colors
+    --glow=<number>                 factor for glowing materials, for example 0.1 when the scene is exposed for daylight
+    --view=name,x,y,z,dx,dy,dz,t    first camera: position, direction, tangent of half the vertical angle
+    --workers=6                     textures that are compressed at the same time
+
+Finished textures are kept in <out.rts>.cache, so an interrupted run continues where it stopped. Delete the folder afterwards.
 """
-import io, json, math, os, re, struct, sys, time, zipfile
+import hashlib, io, json, math, os, pickle, re, struct, sys, time, zipfile
 from concurrent.futures import ProcessPoolExecutor
+for name in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS'): os.environ.setdefault(name, '1')    # the workers are the threads
 import numpy as np
 from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bc import bc5, bc7
 Image.MAX_IMAGE_PIXELS = None
-SRC = sys.argv[1]; ARCHIVE, PREFIX, SKY, OUT = (sys.argv[2:6] + [''] * 4)[:4]
+OPTIONS = dict((a[2:] + '=').split('=', 2)[:2] for a in sys.argv[1:] if a.startswith('--'))
+PATHS = [a for a in sys.argv[1:] if not a.startswith('--')]
+SRC = PATHS[0]; ARCHIVE, PREFIX, SKY, OUT = (PATHS[1:5] + [''] * 4)[:4]
+LARGEST = int(OPTIONS.get('max', 1024)); SWAP = OPTIONS.get('swap', '').split(':')
 BC7S, BC5U = 146, 141                                         # VkFormat values
+MOST_BAKED = 3000000                                          # triangles in one baked group
 OPAQUE, CUTOUT, EMISSIVE = 0, 1, 2                            # geometry classes
 F_GLASS, F_CUT, F_EMIS_TEX, F_ONE_SIDED = 1, 2, 4, 8
 
 _zip = None; _names = None
 def open_image(name):
     global _zip, _names
+    if len(SWAP) == 2: name = name.replace(SWAP[0], SWAP[1])
     if os.path.isdir(ARCHIVE): return Image.open(os.path.join(ARCHIVE, name))
     if _zip is None: _zip = zipfile.ZipFile(ARCHIVE); _names = {n.lower(): n for n in _zip.namelist()}
     n = _names.get((PREFIX + name).lower())
@@ -37,6 +54,17 @@ def mips(a):
     return out
 
 def build(job):
+    """Compresses one texture, or takes it from the cache of an earlier run."""
+    file = os.path.join(OUT + '.cache', hashlib.md5(repr((job, SWAP)).encode()).hexdigest())
+    if os.path.exists(file): return pickle.load(open(file, 'rb'))
+    done = compress(job)
+    with open(file + '.part', 'wb') as f: pickle.dump(done, f)
+    os.replace(file + '.part', file)
+    return done
+
+def prepare(job): build(job)                                   # without sending the result back
+
+def compress(job):
     kind, a, size = job
     try:
         if kind == 'base':
@@ -111,19 +139,28 @@ def main():
     def size_for(p):
         l = p.lower()
         if '/textures/' in l and 'context_city' in l: return 256
-        return 512 if 'vegetation' in l or 'context_' in l or 'planter' in l else 1024
+        return min(LARGEST, 512 if 'vegetation' in l or 'context_' in l or 'planter' in l else 1024)
     jobs = {}
     def tex(kind, a, p):
         k = (kind, a, size_for(p)); return jobs.setdefault(k, len(jobs))
-    rec = []
-    for m in M:
+    for m in M: m['emis'] = [x * float(OPTIONS.get('glow', 1)) for x in m['emis']]
+    rec = []; used = {x[0] for m in S['meshes'] for x in m['runs']}
+    for i, m in enumerate(M):
+        if i not in used: rec.append([-1, -1, -1]); continue                 # for example the untiled version of a tiled material
         tb = tex('base', (m['baseTex'], m['desat'], m['bright'], m['add'], m['alphaTex']), m['baseTex']) if m['baseTex'] else -1
         tn = tex('nrm', (m['nrmTex'], bool(m['nrmFlip'])), m['nrmTex']) if m['nrmTex'] and m['nrm'] > 0 else -1
         r, mt = m['roughTex'] if m['roughInf'] > 0 else '', m['metalTex'] if m['metalInf'] > 0 else ''
         rec.append([tb, tn, tex('rm', (r, m['roughCh'], mt, m['metalCh']), r or mt) if r or mt else -1])
     print(len(M), 'materials', len(jobs), 'textures'); keys = list(jobs)
     texd = Spool('.tex'); texh = []; remap = {}; at = 0
-    with ProcessPoolExecutor(3) as ex:
+    os.makedirs(OUT + '.cache', exist_ok=True)
+    with ProcessPoolExecutor(int(OPTIONS.get('workers', 6))) as ex:
+        # First fill the cache in the order of the archive. On a hard disk this is several times faster than jumping around.
+        if not os.path.isdir(ARCHIVE):
+            place = {n.filename.lower(): n.header_offset for n in zipfile.ZipFile(ARCHIVE).infolist()}
+            where = lambda k: place.get((PREFIX + (k[1][0] or k[1][2]).replace(*(SWAP if len(SWAP) == 2 else ('', '')))).lower(), 0)
+            for n, _ in enumerate(ex.map(prepare, sorted(keys, key=where), chunksize=2)):
+                if n % 200 == 199: print('  ', n + 1, 'compressed', round(time.time() - t0), 's', flush=True)
         for i, r in enumerate(ex.map(build, keys, chunksize=2)):
             if r is None: print('  missing', keys[i][1][0])
             else:
@@ -158,7 +195,7 @@ def main():
     # analytic lights become emissive triangles, so a BSDF ray can hit them and MIS stays simple
     lit = {}; lp, li, lm = [], [], []; base_v = 0
     for l in S['lights']:
-        if l['type'] in ('DomeLight', 'DistantLight'): continue
+        if l['type'] in ('DomeLight', 'DistantLight') or 'no-lights' in OPTIONS: continue
         p, tr, one = light_shape(l); A = np.array(l['m']).reshape(3, 4); e = np.array(l['color']) * kelvin(l['kelvin']) * l['nits'] / 1000; k = (tuple(e.round(4)), one)
         if k not in lit: lit[k] = len(mat); pack_mat([.8] * 3, 0, e, F_ONE_SIDED * one, [1, 0], [0, 0], [-1, -1, -1], 1, [1, 1, 1], 0)
         lp.append(p @ A[:, :3].T + A[:, 3]); li.append(np.array(tr) + base_v); lm += [lit[k]] * len(tr); base_v += len(p)
@@ -174,7 +211,15 @@ def main():
             tm = np.concatenate([np.full(c, a) for a, _, c in m['runs']]); s = slice(m['v'], m['v'] + m['nv'])
             k = add_mesh(pos[s], nrm[s], uv[s], idx[m['i']:m['i'] + m['nt']], tm); IN += [(k, A) for A in X]; kept += 1
     eye = np.eye(3, 4)
+    # Building one acceleration structure needs a lot of temporary memory, so large groups are split.
+    parts = []
     for g, L in groups.items():
+        size = MOST_BAKED
+        for i, X in L:
+            n = len(X) * S['meshes'][i]['nt']
+            if size + n > MOST_BAKED: parts.append([]); size = 0
+            parts[-1].append((i, X)); size += n
+    for L in parts:
         P, N, U, J, Q = [], [], [], [], []; o = 0
         for i, X in L:
             m = S['meshes'][i]; s = slice(m['v'], m['v'] + m['nv']); tm = np.concatenate([np.full(c, a) for a, _, c in m['runs']]); n0 = octd(nrm[s])
@@ -182,7 +227,7 @@ def main():
                 B = A[:, :3]; d = np.linalg.det(B); inv = np.linalg.inv(B) if abs(d) > 1e-12 else np.eye(3); n = n0 @ inv
                 P.append(pos[s] @ B.T + A[:, 3]); N.append(octe(n * (1 if d >= 0 else -1) if False else n)); U.append(uv[s]); J.append(idx[m['i']:m['i'] + m['nt']] + o); Q.append(tm); o += m['nv']
         IN.append((add_mesh(np.concatenate(P).astype(np.float32), np.concatenate(N), np.concatenate(U), np.concatenate(J), np.concatenate(Q)), eye))
-    p = np.concatenate(lp).astype(np.float32); IN.append((add_mesh(p, np.zeros((len(p), 2), np.int16), np.zeros((len(p), 2), np.float32), np.concatenate(li), np.array(lm)), eye))
+    if lp: p = np.concatenate(lp).astype(np.float32); IN.append((add_mesh(p, np.zeros((len(p), 2), np.int16), np.zeros((len(p), 2), np.float32), np.concatenate(li), np.array(lm)), eye))
     # ---- sky
     sky = b''; sw = sh = 0
     if SKY:
@@ -190,9 +235,14 @@ def main():
         if f > 1: a = a[:a.shape[0] // f * f, :a.shape[1] // f * f].reshape(a.shape[0] // f, f, a.shape[1] // f, f, 3).mean((1, 3))
         sh, sw = a.shape[:2]; sky = np.concatenate([a, np.ones((sh, sw, 1), np.float32)], -1).astype(np.float16).tobytes()
     cams = b''.join(struct.pack('<32s3f3f2f', c['name'].encode()[:31], *c['eye'], *c['dir'], c['focal'], c['aperture']) for c in S['cameras'])
+    if 'view' in OPTIONS:
+        name, *x = OPTIONS['view'].split(','); x = [float(v) for v in x]
+        cams = struct.pack('<32s3f3f2f', name.encode()[:31], *x[:6], 1, x[6] * 32 / 9) + cams      # the loader undoes the factor
+    count = len(cams) // 64
     tris = sum(sum(g[2] for g in G[ME[k][0]:ME[k][0] + ME[k][1]]) for k, _ in IN)
     chunks = [('VERT', V, nv), ('INDX', I, nt), ('TMAT', T, nt), ('GEOM', [struct.pack('<5I', *g) for g in G], len(G)), ('MESH', [struct.pack('<2I', *g) for g in ME], len(ME)),
-              ('INST', [struct.pack('<I12f', k, *A.ravel()) for k, A in IN], len(IN)), ('MATL', mat, len(mat)), ('TEXH', texh, len(texh)), ('TEXD', texd, 0), ('SKYL', [struct.pack('<2I', sw, sh), sky], 1 if sky else 0), ('CAMS', [cams], len(S['cameras']))]
+              ('INST', [struct.pack('<I12f', k, *A.ravel()) for k, A in IN], len(IN)), ('MATL', mat, len(mat)), ('TEXH', texh, len(texh)), ('TEXD', texd, 0), ('SKYL', [struct.pack('<2I', sw, sh), sky], 1 if sky else 0), ('CAMS', [cams], count)]
+    if 'exposure' in OPTIONS: chunks.append(('LOOK', [struct.pack('<5f', float(OPTIONS['exposure']), 1, 1, 1, 1)], 1))       # exposure, sky brightness, sky tint
     with open(OUT, 'wb') as f:
         f.write(b'RTS1' + struct.pack('<I', len(chunks)) + bytes(32 * len(chunks))); table = []
         for name, parts, n in chunks:

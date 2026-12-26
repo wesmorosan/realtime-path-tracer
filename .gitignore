@@ -7,3 +7,4 @@ src/*.dll
 shots/
 __pycache__/
 *.obj.bak
+src/models/davinci/

@@ -136,6 +136,14 @@ static SceneData loadPacked(const std::string& path) {
     d.exposure = 2.5f;
     d.skyScale = .35f;
     d.skyTint = {.62f, .8f, 1.2f}; // dusk: the lamps should win over the sky
+    // Newer files can bring their own look: exposure, brightness and tint of the sky
+    for (uint32_t i = 0; i < n; i++)
+        if (!strncmp(table[i].name, "LOOK", 8) && table[i].size >= 20 && table[i].offset + table[i].size <= f.size) {
+            const float* look = reinterpret_cast<const float*>(f.data + table[i].offset);
+            d.exposure = look[0];
+            d.skyScale = look[1];
+            d.skyTint = {look[2], look[3], look[4]};
+        }
     return d;
 }
 
