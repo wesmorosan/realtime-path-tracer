@@ -15,6 +15,23 @@ A Vulkan 1.3 path tracer that renders complex scenes at one path per pixel. It c
 
 The test scene has 122 million instanced triangles, 44,925 of them light sources. A frame takes 9.2 ms on an RTX 4060 Laptop GPU, traced at half size and shown at 1280 × 720.
 
+## Da Vinci's Workshop
+
+[![The camera moves through Leonardo's workshop, lit by the sun through the windows](docs/davinci/preview.webp)](docs/davinci/workshop.mp4)
+
+**[Watch the video in 1080p](docs/davinci/workshop.mp4)** (22 seconds)
+
+The scene has 674 million triangles and comes as a 70 GB archive. The converter in `tools/usd` turns it into one 2 GB file that fits on an 8 GB graphics card: it thins out meshes that are denser than the picture can show, reads the tiled textures and lights the room with the sky and a sun.
+
+| Setting | Resolution | Time per frame, RTX 4060 Laptop GPU |
+|---|---|---|
+| Highest, as in the video: up to 10 bounces, 32 light candidates | 1920 × 1080, traced at full size | 66 to 79 ms |
+| Default | 1280 × 720, traced at half size | 14 to 25 ms |
+
+The video was rendered frame by frame with one path per pixel and Ray Reconstruction, and plays at 60 frames per second.
+
+*Da Vinci's Workshop* is a scene by NVIDIA, shown here for noncommercial research and evaluation. The [NVIDIA license](docs/davinci/NVIDIA-OneWay-Noncommercial-License-22Mar2022.pdf) of the scene, including its limit to noncommercial use, also applies to the video and pictures in `docs/davinci`.
+
 ## Build and run
 
 Requirements: Windows, Visual Studio 2022 with C++, the Vulkan SDK 1.3 or newer, and a graphics card with Vulkan ray queries. Ray Reconstruction needs an NVIDIA RTX card and a current driver.

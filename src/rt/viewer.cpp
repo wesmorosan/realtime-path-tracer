@@ -8,6 +8,10 @@
 #include "backends/imgui_impl_glfw.h"
 #include "backends/imgui_impl_vulkan.h"
 #include "imgui.h"
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -264,6 +268,9 @@ struct Dump {
         pixel = bytes;
         buffer = gpu.readback(VkDeviceSize(i.width) * i.height * bytes);
         file = name == "-" ? stdout : openFile(name, "wb");
+#ifdef _WIN32
+        if (file == stdout) _setmode(_fileno(stdout), _O_BINARY); // or every byte 10 becomes two bytes
+#endif
         if (!file) fail("Cannot write " + name);
     }
     void copy(VkCommandBuffer cmd) const {
