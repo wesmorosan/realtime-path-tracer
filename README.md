@@ -1,17 +1,17 @@
 # Real-Time Path Tracer
 
-**Author:** [Wes Morosan](https://github.com/WesMorosan) · **Built with:** C++17, Vulkan 1.3 ray queries, GLSL, DLSS Ray Reconstruction
-
-A Vulkan 1.3 path tracer that renders complex scenes at one path per pixel. It combines ReSTIR PT, which lets pixels share the light paths they find, with DLSS Ray Reconstruction or its own history filter.
-
 ![A restaurant lobby with 44,925 glowing triangles, rendered in real time](docs/view-1.webp)
+
+`C++17` · `Vulkan 1.3` · `GLSL` · `ReSTIR PT` · `DLSS Ray Reconstruction`
+
+A real-time Vulkan path tracer running at one path per pixel. ReSTIR PT lets pixels share the light paths they find, and either DLSS Ray Reconstruction or a custom history filter cleans up the noise.
 
 ## Features
 
-- **ReSTIR PT path reuse** with paired pixels, a hybrid of random replay and reconnection, vector-valued weights and a duplication map
-- **Two denoisers:** DLSS Ray Reconstruction with upscaling, and a temporal and à-trous filter with anti-aliasing for every other card
-- **Opens any scene:** drop a glTF, FBX, OBJ, Collada, STL, PLY, Blender, USD or Alembic file on the window
-- **Built to be measured:** scripted captures, exact references, motion vectors and a self-test of the path shifts
+- ReSTIR PT path reuse with paired pixels, a hybrid of random replay and reconnection, vector-valued weights and a duplication map
+- DLSS Ray Reconstruction with upscaling, or a temporal + à-trous filter with anti-aliasing on other cards
+- Drag and drop glTF, FBX, OBJ, Collada, STL, PLY, Blender, USD or Alembic scenes
+- Scripted captures, reference renders, motion vectors and a self-test for the path shifts
 
 The test scene has 122 million instanced triangles, 44,925 of them light sources. A frame takes 9.2 ms on an RTX 4060 Laptop GPU, traced at half size and shown at 1280 × 720.
 
@@ -32,11 +32,13 @@ The video was rendered frame by frame with one path per pixel and Ray Reconstruc
 
 *Da Vinci's Workshop* is a scene by NVIDIA, shown here for noncommercial research and evaluation. The [NVIDIA license](docs/davinci/NVIDIA-OneWay-Noncommercial-License-22Mar2022.pdf) of the scene, including its limit to noncommercial use, also applies to the video and pictures in `docs/davinci`.
 
-## Build and run
+## Building
 
 Requirements: Windows, Visual Studio 2022 with C++, the Vulkan SDK 1.3 or newer, and a graphics card with Vulkan ray queries. Ray Reconstruction needs an NVIDIA RTX card and a current driver.
 
 ```powershell
+git clone https://github.com/wesmorosan/realtime-path-tracer
+cd realtime-path-tracer
 cd src
 .\build_release.bat
 .\rtrt.exe
@@ -73,7 +75,7 @@ Without a scene the program opens a small sample room. To open your own, drop it
 | Denoising | `classic_temporal`, `classic_atrous`, `taa`, or Ray Reconstruction | |
 | Output | `upsample`, `bloom`, `tonemap` | |
 
-**Why temporal reuse is off with Ray Reconstruction.** Paths that survive for many frames improve single frames but correlate them. The network averages over time as well and takes the leftovers for texture. In a still test view, switching it off cut the flicker from 1.22 to 0.36 (average change per pixel, out of 255), raised the match with the reference from 27.2 to 28.6 dB and saved 1.9 ms. `--temporal` turns it back on.
+Temporal reuse is off by default with Ray Reconstruction. Paths that survive for many frames improve single frames but correlate them. The network averages over time as well and takes the leftovers for texture. In a still test view, switching it off cut the flicker from 1.22 to 0.36 (average change per pixel, out of 255), raised the match with the reference from 27.2 to 28.6 dB and saved 1.9 ms. `--temporal` turns it back on.
 
 ## Validation
 
@@ -149,9 +151,9 @@ python tools\usd\pack_scene.py <work folder> <textures.zip or folder> "<folder i
 | `tools/make_sample.py` | Writes the sample room |
 | `libs` | ImGui, GLFW, GLM, Assimp with Draco, and stb, with their licenses |
 
-## Limitations
+## Known issues
 
-- Scenes stand still. Moving objects are not supported.
+- Static scenes only, no moving objects yet.
 - In motion, Ray Reconstruction softens reflections of small lamps, and foliage behind dark glass stays slightly grainy.
 - The Ray Reconstruction network is part of the NVIDIA driver and not of this repository. The program copies it from the driver into `src/ngx_cache`. Do not redistribute that folder.
 
@@ -162,3 +164,11 @@ python tools\usd\pack_scene.py <work folder> <textures.zip or folder> "<folder i
 3. B. Bitterli et al. [*Spatiotemporal Reservoir Resampling for Real-Time Ray Tracing with Dynamic Direct Lighting*](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/). SIGGRAPH 2020
 4. H. Dammertz, D. Sewtz, J. Hanika, H. P. A. Lensch. *Edge-Avoiding À-Trous Wavelet Transform for Fast Global Illumination Filtering*. High Performance Graphics 2010
 5. A. J. Preetham, P. Shirley, B. Smits. *A Practical Analytic Model for Daylight*. SIGGRAPH 1999
+
+## License
+
+[MIT](LICENSE) for the code in this repository, with these exceptions:
+
+- `libs/` is third-party code under its own licenses
+- `src/extensions_vk.*` is from NVIDIA, under Apache 2.0
+- `docs/davinci/` is under NVIDIA's noncommercial license (see above)
