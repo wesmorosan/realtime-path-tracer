@@ -1,4 +1,4 @@
-# Real-Time Path Tracer
+# Caligo - A Real-Time Path Tracer
 
 ![A restaurant lobby with 44,925 glowing triangles, rendered in real time](docs/view-1.webp)
 
